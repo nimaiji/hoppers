@@ -1,0 +1,55 @@
+"""Hoppers: library for fast multi-agent software."""
+
+from hoppers.core.message import Message, Prompt, ToolCall
+from hoppers.llm import ChatModel, Chunk, Reply, Usage, connect_embedder, connect_llm
+from hoppers.providers._http import ProviderError
+from hoppers.core.agent import Agent, CacheHandle
+from hoppers.core.session import Session
+from hoppers.core.queue import Queue, SessionQueue, connect_queue
+from hoppers.core.zmq_queue import ZmqBroker, ZmqQueue
+from hoppers.tools import Tool, ToolRegistry, ToolResult, tool
+from hoppers.memory import Embedder, InMemoryStore, Memory, MemoryStore
+from hoppers.core.prompt import MemoryPolicy, FullHistory, Compacting
+from hoppers.core.app import App, Event, Result
+from hoppers.core.measure import TurnRecord
+from hoppers.cache import CachedChatModel
+from hoppers.llm import CallContext, current_call
+
+__all__ = [
+    "connect_llm",
+    "connect_embedder",
+    "ChatModel",
+    "Chunk",
+    "Reply",
+    "Usage",
+    "ProviderError",
+    "Message",
+    "Prompt",
+    "ToolCall",
+    "Agent",
+    "CacheHandle",
+    "Session",
+    "Queue",
+    "SessionQueue",
+    "connect_queue",
+    "ZmqBroker",
+    "ZmqQueue",
+    "tool",
+    "Tool",
+    "ToolRegistry",
+    "ToolResult",
+    "Memory",
+    "MemoryStore",
+    "InMemoryStore",
+    "Embedder",
+    "MemoryPolicy",
+    "FullHistory",
+    "Compacting",
+    "App",
+    "Event",
+    "Result",
+    "TurnRecord",
+    "CachedChatModel",
+    "CallContext",
+    "current_call",
+]

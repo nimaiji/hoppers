@@ -1,0 +1,1026 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Hoppers · Live Dashboard</title>
+<style>
+/* ─── Reset & base ───────────────────────────────────────────────────── */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --bg:        #0a0e17;
+  --surface:   #131922;
+  --elevated:  #1a2232;
+  --border:    #242f42;
+  --border-hi: #3a4e68;
+
+  --text:      #d0dcea;
+  --text-dim:  #6a80a0;
+  --text-xdim: #3a4e68;
+
+  --blue:      #4c9eff;
+  --blue-dim:  #1e3a5a;
+  --green:     #3ddc84;
+  --green-dim: #0d2a1a;
+  --yellow:    #f0c040;
+  --red:       #ff6b6b;
+  --purple:    #b06cff;
+  --cyan:      #22d3ee;
+  --orange:    #fb923c;
+  --pink:      #f472b6;
+
+  --radius:    6px;
+  --radius-sm: 4px;
+  --font: 'SF Mono', 'Fira Mono', 'Cascadia Mono', ui-monospace, monospace;
+}
+
+html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--font); font-size: 12px; overflow: hidden; }
+
+/* ─── Layout ─────────────────────────────────────────────────────────── */
+#root { display: flex; flex-direction: column; height: 100vh; }
+
+/* ─── Header ─────────────────────────────────────────────────────────── */
+#header {
+  display: flex; align-items: center; gap: 20px;
+  padding: 10px 18px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  z-index: 10;
+}
+#header h1 { font-size: 13px; font-weight: 600; letter-spacing: 0.08em; color: var(--text); flex-shrink: 0; }
+#header h1 span { color: var(--blue); }
+
+.pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 10px;
+  background: var(--elevated);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  font-size: 11px; color: var(--text-dim);
+}
+.pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-xdim); }
+.pill.live .dot { background: var(--green); animation: pulse 2s infinite; }
+.pill.busy .dot { background: var(--yellow); }
+
+#conn-status { margin-left: auto; }
+
+/* ─── Main area ──────────────────────────────────────────────────────── */
+#main {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ─── Graph panel ────────────────────────────────────────────────────── */
+#graph-panel {
+  flex: 1;
+  overflow: auto;
+  position: relative;
+  padding: 20px;
+}
+
+#graph {
+  display: flex;
+  gap: 16px;
+  min-height: 100%;
+  position: relative;
+  align-items: flex-start;
+}
+
+/* SVG overlay for cross-column role-change arrows */
+#arrows-svg {
+  position: absolute;
+  top: 0; left: 0;
+  width: 100%; height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+/* ─── Role columns ───────────────────────────────────────────────────── */
+.role-col {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 200px;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.role-header {
+  display: flex; align-items: center; gap: 7px;
+  padding: 6px 10px 8px;
+  font-size: 11px; font-weight: 700; letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.role-swatch {
+  width: 10px; height: 10px; border-radius: 2px; flex-shrink: 0;
+}
+
+/* ─── Nodes ──────────────────────────────────────────────────────────── */
+.node {
+  background: var(--elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  transition: border-color 0.2s;
+}
+.node.active { border-color: var(--border-hi); }
+
+.node-header {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.node-header svg { opacity: 0.6; flex-shrink: 0; }
+.node-label { font-size: 10px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.05em; flex: 1; }
+.node-badge {
+  font-size: 10px; font-weight: 700;
+  min-width: 18px; height: 18px;
+  border-radius: 9px;
+  background: var(--blue-dim);
+  color: var(--blue);
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0 5px;
+  transition: background 0.2s, color 0.2s;
+}
+.node-badge.has-items { background: var(--blue); color: #fff; }
+
+/* ─── Queue session stack ────────────────────────────────────────────── */
+.session-stack {
+  padding: 6px;
+  min-height: 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.session-stack:empty::after {
+  content: 'empty';
+  color: var(--text-xdim);
+  font-size: 10px;
+  padding: 4px 4px;
+}
+
+.chip {
+  display: flex; align-items: center; gap: 5px;
+  padding: 4px 7px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 10px;
+  animation: chip-in 0.15s ease-out;
+  cursor: default;
+}
+.chip:hover { border-color: var(--border-hi); }
+.chip-id { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip-age { color: var(--text-dim); font-size: 9px; }
+.chip-prio {
+  font-size: 9px; padding: 1px 4px;
+  background: var(--elevated); border-radius: 3px;
+  color: var(--text-dim);
+}
+
+/* ─── Worker nodes ───────────────────────────────────────────────────── */
+.worker-body {
+  padding: 8px 10px;
+  display: flex; flex-direction: column; gap: 4px;
+  min-height: 52px;
+}
+.worker-row { display: flex; align-items: center; gap: 7px; }
+.status-dot {
+  width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
+  background: var(--text-xdim);
+  transition: background 0.3s;
+}
+.status-dot.busy { background: var(--green); animation: pulse 1.5s infinite; }
+.status-dot.busy.tools { background: var(--yellow); }
+.status-text { font-size: 11px; color: var(--text-dim); }
+.status-text.active { color: var(--text); }
+.worker-elapsed {
+  font-size: 10px; color: var(--text-dim);
+  margin-left: auto;
+}
+.worker-tools {
+  display: flex; flex-wrap: wrap; gap: 3px;
+  margin-top: 2px;
+}
+.tool-tag {
+  font-size: 9px; padding: 1px 5px;
+  background: #2a1a08; border: 1px solid #5a3a10;
+  color: var(--orange); border-radius: 3px;
+}
+
+/* ─── Connector between nodes ────────────────────────────────────────── */
+.connector {
+  display: flex; flex-direction: column; align-items: center;
+  height: 24px; flex-shrink: 0;
+}
+.connector-line {
+  flex: 1; width: 2px; background: var(--border);
+}
+.connector-arrow {
+  width: 0; height: 0;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-top: 6px solid var(--border);
+}
+
+/* Loop-back indicator (tool worker → agent queue) */
+.loop-back-label {
+  font-size: 9px; color: var(--text-xdim);
+  text-align: center;
+  padding: 4px 0;
+  letter-spacing: 0.03em;
+}
+
+/* ─── Stats sidebar ──────────────────────────────────────────────────── */
+#stats-panel {
+  width: 260px;
+  flex-shrink: 0;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  display: flex; flex-direction: column;
+  overflow-y: auto;
+}
+
+.stat-section {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.stat-section h2 {
+  font-size: 10px; font-weight: 700; letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--text-dim);
+  margin-bottom: 10px;
+}
+.stat-row {
+  display: flex; align-items: baseline; justify-content: space-between;
+  padding: 3px 0;
+}
+.stat-label { font-size: 11px; color: var(--text-dim); }
+.stat-value {
+  font-size: 12px; font-weight: 600; color: var(--text);
+  text-align: right;
+}
+.stat-value.nil { color: var(--text-xdim); }
+.stat-unit { font-size: 10px; color: var(--text-dim); margin-left: 2px; }
+
+/* Cache bar */
+.cache-bar-wrap { margin-top: 6px; }
+.cache-bar-bg {
+  height: 5px; background: var(--border); border-radius: 3px; overflow: hidden;
+}
+.cache-bar-fill {
+  height: 100%; background: var(--green); border-radius: 3px;
+  transition: width 0.4s ease;
+}
+.cache-label {
+  display: flex; justify-content: space-between;
+  font-size: 9px; color: var(--text-dim); margin-top: 3px;
+}
+
+/* Tool latency table */
+.tool-table { width: 100%; border-collapse: collapse; margin-top: 4px; }
+.tool-table td { padding: 3px 0; font-size: 11px; }
+.tool-table td:last-child { text-align: right; color: var(--yellow); font-weight: 600; }
+.tool-table td:first-child { color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 130px; }
+
+/* Moves log */
+#moves-log {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 10px;
+  display: flex; flex-direction: column-reverse; /* newest at top */
+  gap: 2px;
+}
+.move-entry {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 10px; padding: 2px 0;
+  animation: chip-in 0.1s ease-out;
+}
+.move-sid { color: var(--blue); font-weight: 600; flex-shrink: 0; max-width: 70px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.move-from { color: var(--text-dim); }
+.move-arrow { color: var(--text-xdim); }
+.move-to { color: var(--text); }
+.move-ts { margin-left: auto; color: var(--text-xdim); font-size: 9px; }
+
+/* ─── Keyframes ──────────────────────────────────────────────────────── */
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+@keyframes chip-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes role-change-flash {
+  0%   { stroke-dashoffset: 100; opacity: 1; }
+  80%  { opacity: 0.9; }
+  100% { stroke-dashoffset: 0; opacity: 0; }
+}
+
+/* ─── SVG role-change arrows ─────────────────────────────────────────── */
+.rc-arrow {
+  fill: none;
+  stroke: var(--purple);
+  stroke-width: 2;
+  stroke-dasharray: 6 3;
+  marker-end: url(#arrowhead-rc);
+  animation: role-change-flash 1.2s ease-out forwards;
+}
+
+/* ─── Scrollbar ──────────────────────────────────────────────────────── */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--border-hi); }
+
+/* ─── Empty state ────────────────────────────────────────────────────── */
+#empty-state {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 12px; color: var(--text-dim); font-size: 13px;
+  pointer-events: none;
+}
+#empty-state svg { opacity: 0.3; }
+</style>
+</head>
+<body>
+<div id="root">
+
+  <!-- ── Header ──────────────────────────────────────────────────────── -->
+  <header id="header">
+    <h1><span>Hoppers</span> · Live Dashboard</h1>
+
+    <div class="pill live" id="pill-flight">
+      <span class="dot"></span>
+      <span id="lbl-flight">0 in flight</span>
+    </div>
+    <div class="pill" id="pill-done">
+      <span class="dot"></span>
+      <span id="lbl-done">0 completed</span>
+    </div>
+    <div class="pill" id="pill-fail" style="display:none">
+      <span class="dot" style="background:var(--red)"></span>
+      <span id="lbl-fail">0 failed</span>
+    </div>
+
+    <div class="pill" id="conn-status">
+      <span class="dot" id="conn-dot" style="background:var(--red)"></span>
+      <span id="conn-label">connecting…</span>
+    </div>
+  </header>
+
+  <!-- ── Main ────────────────────────────────────────────────────────── -->
+  <div id="main">
+
+    <!-- Graph panel -->
+    <div id="graph-panel">
+      <div id="graph">
+        <!-- role columns injected by JS -->
+        <svg id="arrows-svg" aria-hidden="true">
+          <defs>
+            <marker id="arrowhead-rc" markerWidth="8" markerHeight="6"
+                    refX="6" refY="3" orient="auto">
+              <polygon points="0 0, 8 3, 0 6" fill="var(--purple)" opacity="0.85" />
+            </marker>
+            <marker id="arrowhead-loop" markerWidth="8" markerHeight="6"
+                    refX="6" refY="3" orient="auto">
+              <polygon points="0 0, 8 3, 0 6" fill="var(--border-hi)" />
+            </marker>
+          </defs>
+        </svg>
+      </div>
+      <div id="empty-state">
+        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+          <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+          <path d="M2 17l10 5 10-5"/>
+          <path d="M2 12l10 5 10-5"/>
+        </svg>
+        <span>Waiting for connection…</span>
+      </div>
+    </div>
+
+    <!-- Stats sidebar -->
+    <aside id="stats-panel">
+      <!-- Throughput -->
+      <div class="stat-section" id="sec-throughput">
+        <h2>Throughput</h2>
+        <div class="stat-row">
+          <span class="stat-label">Completed</span>
+          <span class="stat-value" id="sv-completed">—</span>
+        </div>
+        <div class="stat-row">
+          <span class="stat-label">Failed</span>
+          <span class="stat-value" id="sv-failed">—</span>
+        </div>
+        <div class="stat-row">
+          <span class="stat-label">In flight</span>
+          <span class="stat-value" id="sv-flight">—</span>
+        </div>
+      </div>
+
+      <!-- Latency -->
+      <div class="stat-section" id="sec-latency">
+        <h2>Latency (avg, last 500 turns)</h2>
+        <div class="stat-row">
+          <span class="stat-label">Queue wait</span>
+          <span class="stat-value" id="sv-qwait">—</span>
+        </div>
+        <div class="stat-row">
+          <span class="stat-label">Time to first token</span>
+          <span class="stat-value" id="sv-ttfo">—</span>
+        </div>
+        <div class="stat-row">
+          <span class="stat-label">Time to decision</span>
+          <span class="stat-value" id="sv-ttd">—</span>
+        </div>
+      </div>
+
+      <!-- Tokens -->
+      <div class="stat-section" id="sec-tokens">
+        <h2>Tokens</h2>
+        <div class="stat-row">
+          <span class="stat-label">Prompt</span>
+          <span class="stat-value" id="sv-prompt">—</span>
+        </div>
+        <div class="stat-row">
+          <span class="stat-label">Cached</span>
+          <span class="stat-value" id="sv-cached">—</span>
+        </div>
+        <div class="cache-bar-wrap" id="cache-bar-wrap" style="display:none">
+          <div class="cache-bar-bg">
+            <div class="cache-bar-fill" id="cache-bar" style="width:0%"></div>
+          </div>
+          <div class="cache-label">
+            <span>0% cache hit</span>
+            <span id="cache-pct-lbl"></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tool latency -->
+      <div class="stat-section" id="sec-tools">
+        <h2>Tool latency (avg)</h2>
+        <table class="tool-table" id="tool-table">
+          <tbody id="tool-tbody"></tbody>
+        </table>
+        <span id="tool-empty" style="font-size:10px;color:var(--text-xdim)">no tools called yet</span>
+      </div>
+
+      <!-- Role changes -->
+      <div class="stat-section">
+        <h2>Role changes</h2>
+        <div class="stat-row">
+          <span class="stat-label">Total</span>
+          <span class="stat-value" id="sv-rchanges">—</span>
+        </div>
+      </div>
+
+      <!-- Move log header -->
+      <div class="stat-section" style="border-bottom:none; padding-bottom:6px;">
+        <h2>Recent moves</h2>
+      </div>
+      <div id="moves-log"></div>
+    </aside>
+
+  </div><!-- #main -->
+</div><!-- #root -->
+
+<script>
+// ─────────────────────────────────────────────────────────────────────────
+// Config
+// ─────────────────────────────────────────────────────────────────────────
+const ROLE_PALETTE = [
+  '#4c9eff', '#3ddc84', '#fb923c', '#b06cff',
+  '#ff6b6b', '#22d3ee', '#f0c040', '#f472b6',
+];
+
+// ─────────────────────────────────────────────────────────────────────────
+// State
+// ─────────────────────────────────────────────────────────────────────────
+let initialized      = false;
+let roles            = [];
+let roleColor        = {};          // role → css color
+let lastMoveTs       = -1;          // last processed move timestamp (trace epoch seconds)
+const MAX_MOVE_LOG   = 60;          // entries in the sidebar log
+
+// ─────────────────────────────────────────────────────────────────────────
+// Helpers
+// ─────────────────────────────────────────────────────────────────────────
+function fmt(val, unit = 'ms', decimals = 0) {
+  if (val === null || val === undefined) return '—';
+  return `<span class="stat-value">${val.toFixed(decimals)}</span><span class="stat-unit">${unit}</span>`;
+}
+
+function el(tag, cls, attrs = {}) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  return e;
+}
+
+function icon(type) {
+  const paths = {
+    queue:  'M3 6h18M3 12h18M3 18h18',
+    worker: 'M12 2a5 5 0 1 1 0 10A5 5 0 0 1 12 2zM4 20c0-4 3.6-7 8-7s8 3 8 7',
+    tool:   'M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z',
+  };
+  return `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[type]}"/></svg>`;
+}
+
+function colorFor(role) {
+  return roleColor[role] || '#888';
+}
+
+function dimColor(hex) {
+  // Return a 15% opacity version as rgba
+  const r = parseInt(hex.slice(1,3), 16);
+  const g = parseInt(hex.slice(3,5), 16);
+  const b = parseInt(hex.slice(5,7), 16);
+  return `rgba(${r},${g},${b},0.12)`;
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Graph builder
+// ─────────────────────────────────────────────────────────────────────────
+function buildGraph(snapshotRoles) {
+  roles = snapshotRoles;
+  roles.forEach((role, i) => {
+    roleColor[role] = ROLE_PALETTE[i % ROLE_PALETTE.length];
+  });
+
+  const graph = document.getElementById('graph');
+  // Save the SVG reference BEFORE clearing innerHTML — once removed from the
+  // document tree, getElementById can no longer find it.
+  const svgEl = document.getElementById('arrows-svg');
+  graph.innerHTML = '';
+  document.getElementById('empty-state').style.display = 'none';
+
+  for (const role of roles) {
+    graph.appendChild(buildRoleColumn(role));
+  }
+  // Re-attach the SVG overlay using the saved reference.
+  graph.appendChild(svgEl);
+}
+
+function connector() {
+  const c = el('div', 'connector');
+  c.appendChild(el('div', 'connector-line'));
+  c.appendChild(el('div', 'connector-arrow'));
+  return c;
+}
+
+function buildRoleColumn(role) {
+  const color = colorFor(role);
+
+  const col = el('div', 'role-col');
+  col.dataset.role = role;
+
+  // Header
+  const hdr = el('div', 'role-header');
+  const sw = el('div', 'role-swatch');
+  sw.style.background = color;
+  hdr.appendChild(sw);
+  hdr.appendChild(Object.assign(document.createTextNode(role), {}));
+  col.appendChild(hdr);
+
+  // Agent queue
+  col.appendChild(buildQueueNode('agent', role, color));
+  col.appendChild(connector());
+
+  // Agent worker
+  col.appendChild(buildWorkerNode('agent', role, color));
+  col.appendChild(connector());
+
+  // Tool queue
+  col.appendChild(buildQueueNode('tools', role, color));
+  col.appendChild(connector());
+
+  // Tool worker
+  col.appendChild(buildWorkerNode('tool', role, color));
+
+  // Loop-back label
+  const lb = el('div', 'loop-back-label');
+  lb.textContent = '↑ loops back to agent queue';
+  col.appendChild(lb);
+
+  return col;
+}
+
+function queueNodeId(kind, role)  { return `qn-${kind}-${role}`; }
+function stackId(kind, role)      { return `qs-${kind}-${role}`; }
+function badgeId(kind, role)      { return `qb-${kind}-${role}`; }
+function workerNodeId(kind, role) { return `wn-${kind}-${role}`; }
+function workerBodyId(kind, role) { return `wb-${kind}-${role}`; }
+
+function buildQueueNode(kind, role, color) {
+  const node = el('div', 'node', { id: queueNodeId(kind, role) });
+
+  const hdr = el('div', 'node-header');
+  hdr.innerHTML = icon('queue');
+  const lbl = el('span', 'node-label');
+  lbl.textContent = kind === 'agent' ? 'agent queue' : 'tool queue';
+  const badge = el('span', 'node-badge', { id: badgeId(kind, role) });
+  badge.textContent = '0';
+  hdr.appendChild(lbl);
+  hdr.appendChild(badge);
+  node.appendChild(hdr);
+
+  const stack = el('div', 'session-stack', { id: stackId(kind, role) });
+  node.appendChild(stack);
+
+  return node;
+}
+
+function buildWorkerNode(kind, role, color) {
+  const node = el('div', 'node', { id: workerNodeId(kind, role) });
+
+  const hdr = el('div', 'node-header');
+  hdr.innerHTML = icon(kind === 'agent' ? 'worker' : 'tool');
+  const lbl = el('span', 'node-label');
+  lbl.textContent = kind === 'agent' ? 'agent worker' : 'tool worker';
+  hdr.appendChild(lbl);
+  node.appendChild(hdr);
+
+  const body = el('div', 'worker-body', { id: workerBodyId(kind, role) });
+  body.innerHTML = idleWorkerHTML();
+  node.appendChild(body);
+
+  return node;
+}
+
+function idleWorkerHTML() {
+  return `<div class="worker-row">
+    <span class="status-dot"></span>
+    <span class="status-text">idle</span>
+  </div>`;
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Update: queues
+// ─────────────────────────────────────────────────────────────────────────
+function updateQueues(queues) {
+  for (const [qname, qdata] of Object.entries(queues)) {
+    // qname is "agent:guard" or "tools:guard"
+    const [kind, role] = qname.split(':');
+    updateQueueNode(kind, role, qdata);
+  }
+}
+
+function updateQueueNode(kind, role, qdata) {
+  const stack = document.getElementById(stackId(kind, role));
+  const badge = document.getElementById(badgeId(kind, role));
+  if (!stack || !badge) return;
+
+  // Update badge
+  badge.textContent = qdata.depth;
+  badge.classList.toggle('has-items', qdata.depth > 0);
+
+  // Build new chips (simple DOM replace — no diffing needed at 10Hz)
+  const color = colorFor(role);
+  const newChips = qdata.sessions.map(s => buildChip(s, color));
+
+  // Only replace if content differs (avoid flicker on unchanged state)
+  const existing = [...stack.children].map(c => c.dataset.sessionId).join(',');
+  const incoming = qdata.sessions.map(s => s.session_id).join(',');
+  if (existing !== incoming) {
+    stack.innerHTML = '';
+    newChips.forEach(c => stack.appendChild(c));
+  } else {
+    // Update age labels without rebuilding chips
+    [...stack.children].forEach((chip, i) => {
+      const s = qdata.sessions[i];
+      if (!s) return;
+      const ageEl = chip.querySelector('.chip-age');
+      const prioEl = chip.querySelector('.chip-prio');
+      if (ageEl) ageEl.textContent = `${s.age_seconds.toFixed(1)}s`;
+      if (prioEl) prioEl.textContent = `ep ${s.effective_priority.toFixed(1)}`;
+    });
+  }
+}
+
+function buildChip(session, color) {
+  const chip = el('div', 'chip');
+  chip.dataset.sessionId = session.session_id;
+  chip.style.borderLeftColor = color;
+  chip.style.borderLeftWidth = '2px';
+
+  const idEl = el('span', 'chip-id');
+  idEl.textContent = session.session_id;
+  idEl.title = session.session_id;
+
+  const ageEl = el('span', 'chip-age');
+  ageEl.textContent = `${session.age_seconds.toFixed(1)}s`;
+
+  const prioEl = el('span', 'chip-prio');
+  prioEl.textContent = `ep ${session.effective_priority.toFixed(1)}`;
+
+  chip.appendChild(idEl);
+  chip.appendChild(ageEl);
+  chip.appendChild(prioEl);
+  return chip;
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Update: workers
+// ─────────────────────────────────────────────────────────────────────────
+function updateWorkers(trace) {
+  for (const role of roles) {
+    const aw = (trace.agent_workers || {})[role] || {};
+    const tw = (trace.tool_workers  || {})[role] || {};
+    updateWorkerBody('agent', role, aw);
+    updateWorkerBody('tool',  role, tw);
+  }
+}
+
+function updateWorkerBody(kind, role, state) {
+  const body = document.getElementById(workerBodyId(kind, role));
+  const node = document.getElementById(workerNodeId(kind, role));
+  if (!body) return;
+
+  const color = colorFor(role);
+
+  if (!state.busy) {
+    body.innerHTML = idleWorkerHTML();
+    if (node) node.classList.remove('active');
+    return;
+  }
+
+  if (node) node.classList.add('active');
+
+  if (kind === 'agent') {
+    const ids = state.session_ids || [];
+    const since = state.since_seconds != null ? `${state.since_seconds.toFixed(1)}s` : '';
+    const batch = state.batch_size > 1 ? ` ×${state.batch_size}` : '';
+    const idList = ids.slice(0, 3).map(id =>
+      `<span style="color:${color};font-weight:600">${escHtml(id)}</span>`
+    ).join(', ') + (ids.length > 3 ? ` +${ids.length-3}` : '');
+
+    body.innerHTML = `
+      <div class="worker-row">
+        <span class="status-dot busy"></span>
+        <span class="status-text active">calling LLM${batch}</span>
+        <span class="worker-elapsed">${since}</span>
+      </div>
+      <div style="font-size:10px;color:var(--text-dim);margin-top:3px;padding-left:15px">${idList}</div>`;
+  } else {
+    const id  = state.session_id || '';
+    const since = state.since_seconds != null ? `${state.since_seconds.toFixed(1)}s` : '';
+    const tools = state.tools_running || [];
+    const toolsHTML = tools.length
+      ? `<div class="worker-tools">${tools.map(t => `<span class="tool-tag">${escHtml(t)}</span>`).join('')}</div>`
+      : '';
+
+    body.innerHTML = `
+      <div class="worker-row">
+        <span class="status-dot busy tools"></span>
+        <span class="status-text active" style="color:${color}">${escHtml(id)}</span>
+        <span class="worker-elapsed">${since}</span>
+      </div>
+      ${toolsHTML}`;
+  }
+}
+
+function escHtml(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Update: stats panel
+// ─────────────────────────────────────────────────────────────────────────
+function updateStats(snap) {
+  const t  = snap.trace || {};
+  const st = t.stats || {};
+  const completed  = t.completed_turns || 0;
+  const failed     = t.failed_turns    || 0;
+  const inFlight   = snap.in_flight_turns || 0;
+
+  // Header pills
+  document.getElementById('lbl-flight').textContent = `${inFlight} in flight`;
+  document.getElementById('lbl-done').textContent   = `${completed} completed`;
+  const failPill = document.getElementById('pill-fail');
+  if (failed > 0) {
+    failPill.style.display = '';
+    document.getElementById('lbl-fail').textContent = `${failed} failed`;
+  }
+
+  // Sidebar values
+  sv('sv-completed', completed);
+  sv('sv-failed',    failed);
+  sv('sv-flight',    inFlight);
+
+  svLatency('sv-qwait', st.avg_queue_wait_ms);
+  svLatency('sv-ttfo',  st.avg_ttfo_ms);
+  svLatency('sv-ttd',   st.avg_time_to_decision_ms);
+
+  sv('sv-prompt', st.avg_prompt_tokens != null ? Math.round(st.avg_prompt_tokens) : null);
+  sv('sv-cached', st.avg_cached_tokens != null ? Math.round(st.avg_cached_tokens) : null);
+
+  sv('sv-rchanges', st.total_role_changes != null ? st.total_role_changes : null);
+
+  // Cache hit bar
+  const cachePct = st.cache_hit_pct;
+  const cacheWrap = document.getElementById('cache-bar-wrap');
+  if (cachePct != null) {
+    cacheWrap.style.display = '';
+    document.getElementById('cache-bar').style.width = `${cachePct}%`;
+    document.querySelector('#cache-bar-wrap .cache-label span').textContent = `${cachePct}% cache hit`;
+    document.getElementById('cache-pct-lbl').textContent = `${cachePct}%`;
+  } else {
+    cacheWrap.style.display = 'none';
+  }
+
+  // Tool latency table
+  const tools = st.tool_latency_by_name_ms || {};
+  const tbody = document.getElementById('tool-tbody');
+  const toolEmpty = document.getElementById('tool-empty');
+  const entries = Object.entries(tools);
+  if (entries.length === 0) {
+    tbody.innerHTML = '';
+    toolEmpty.style.display = '';
+  } else {
+    toolEmpty.style.display = 'none';
+    tbody.innerHTML = entries
+      .sort((a, b) => b[1] - a[1])
+      .map(([name, ms]) =>
+        `<tr><td>${escHtml(name)}</td><td>${ms.toFixed(1)} ms</td></tr>`
+      ).join('');
+  }
+}
+
+function sv(id, val) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (val === null || val === undefined) {
+    el.textContent = '—';
+    el.className = 'stat-value nil';
+  } else {
+    el.textContent = val;
+    el.className = 'stat-value';
+  }
+}
+
+function svLatency(id, ms) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (ms === null || ms === undefined) {
+    el.innerHTML = '<span class="stat-value nil">—</span>';
+  } else if (ms < 1000) {
+    el.innerHTML = `<span class="stat-value">${ms.toFixed(1)}</span><span class="stat-unit">ms</span>`;
+  } else {
+    el.innerHTML = `<span class="stat-value">${(ms/1000).toFixed(2)}</span><span class="stat-unit">s</span>`;
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Update: moves log
+// ─────────────────────────────────────────────────────────────────────────
+function updateMoves(moves) {
+  if (!moves || moves.length === 0) return;
+
+  const lastTs = moves[moves.length - 1].ts;
+
+  // On the very first call, just record the baseline — don't dump the entire
+  // history ring into the sidebar.
+  if (lastMoveTs < 0) {
+    lastMoveTs = lastTs;
+    return;
+  }
+
+  // Only process moves that arrived after our last seen timestamp.
+  const newMoves = moves.filter(m => m.ts > lastMoveTs);
+  lastMoveTs = lastTs;
+
+  if (newMoves.length === 0) return;
+
+  const log = document.getElementById('moves-log');
+
+  for (const m of newMoves) {
+    // Animate cross-column role changes on the graph SVG overlay.
+    if (m.from.startsWith('@tool:') && m.to.startsWith('agent:')) {
+      const fromRole = m.from.replace('@tool:', '');
+      const toRole   = m.to.replace('agent:', '');
+      if (fromRole !== toRole) {
+        animateRoleChange(fromRole, toRole);
+      }
+    }
+
+    // Add move log entry (prepend = newest at top).
+    const entry = el('div', 'move-entry');
+    entry.innerHTML =
+      `<span class="move-sid" title="${escHtml(m.session_id)}">${escHtml(m.session_id)}</span>` +
+      `<span class="move-from">${fmtNode(m.from)}</span>` +
+      `<span class="move-arrow">→</span>` +
+      `<span class="move-to">${fmtNode(m.to)}</span>` +
+      `<span class="move-ts">${m.ts.toFixed(2)}s</span>`;
+    log.prepend(entry);
+  }
+
+  // Trim the log to the most recent MAX_MOVE_LOG entries.
+  while (log.children.length > MAX_MOVE_LOG) {
+    log.removeChild(log.lastChild);
+  }
+}
+
+function fmtNode(node) {
+  return node
+    .replace(/^@agent:/, '⚙ ')
+    .replace(/^@tool:/, '🔧 ')
+    .replace(/^agent:/, '📥 ')
+    .replace(/^tools:/, '🗂 ')
+    .replace('submit', '→ in')
+    .replace('end', '✓ done')
+    .replace('fail', '✗ fail');
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// SVG role-change arrows
+// ─────────────────────────────────────────────────────────────────────────
+function animateRoleChange(fromRole, toRole) {
+  const fromNode = document.getElementById(workerNodeId('tool', fromRole));
+  const toNode   = document.getElementById(queueNodeId('agent', toRole));
+  const svg      = document.getElementById('arrows-svg');
+  if (!fromNode || !toNode || !svg) return;
+
+  const svgRect    = svg.getBoundingClientRect();
+  const fromRect   = fromNode.getBoundingClientRect();
+  const toRect     = toNode.getBoundingClientRect();
+
+  const x1 = fromRect.right  - svgRect.left;
+  const y1 = fromRect.top + fromRect.height / 2 - svgRect.top;
+  const x2 = toRect.left     - svgRect.left;
+  const y2 = toRect.top  + toRect.height  / 2 - svgRect.top;
+
+  // Cubic bezier
+  const cx = (x1 + x2) / 2;
+  const d  = `M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}`;
+
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', d);
+  path.setAttribute('class', 'rc-arrow');
+  svg.appendChild(path);
+
+  // Remove after animation
+  path.addEventListener('animationend', () => path.remove());
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Main update loop
+// ─────────────────────────────────────────────────────────────────────────
+function onSnapshot(snap) {
+  if (!initialized || !rolesMatch(snap.roles)) {
+    buildGraph(snap.roles);
+    initialized = true;
+  }
+
+  updateQueues(snap.queues || {});
+  updateWorkers(snap.trace || {});
+  updateStats(snap);
+  updateMoves((snap.trace || {}).moves || []);
+}
+
+function rolesMatch(newRoles) {
+  if (newRoles.length !== roles.length) return false;
+  return newRoles.every((r, i) => r === roles[i]);
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// SSE connection
+// ─────────────────────────────────────────────────────────────────────────
+let evtSource = null;
+let reconnectTimer = null;
+
+function connect() {
+  if (evtSource) { evtSource.close(); evtSource = null; }
+
+  evtSource = new EventSource('/events');
+
+  evtSource.onopen = () => {
+    document.getElementById('conn-dot').style.background = 'var(--green)';
+    document.getElementById('conn-label').textContent = 'live';
+  };
+
+  evtSource.onmessage = (e) => {
+    try { onSnapshot(JSON.parse(e.data)); } catch (_) {}
+  };
+
+  evtSource.onerror = () => {
+    document.getElementById('conn-dot').style.background = 'var(--red)';
+    document.getElementById('conn-label').textContent = 'reconnecting…';
+    evtSource.close();
+    evtSource = null;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(connect, 2000);
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Boot
+// ─────────────────────────────────────────────────────────────────────────
+connect();
+</script>
+</body>
+</html>

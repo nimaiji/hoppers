@@ -1,0 +1,66 @@
+# Project notes (local build docs, not part of the package)
+PROJECT.md
+v0/
+v1/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+wheels/
+*.egg-info/
+*.egg
+.eggs/
+
+# Test / type / coverage
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+coverage.xml
+*.cover
+
+# Type checkers / linters
+.pytype/
+.pyre/
+
+# uv / packaging
+uv-cache/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Logs
+*.log
+examples/
+# Local-only data and work in progress
+datasets/
+demos/
+src/hoppers/.w
