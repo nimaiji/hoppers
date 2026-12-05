@@ -1,7 +1,9 @@
 [project]
 name = "hoppers"
-version = "0.1.0"
+version = "0.1.1"
 description = "Library for fast multi-agent software"
+readme = "README.md"
+authors = [{ name = "Nima Iji" }]
 requires-python = ">=3.12"
 dependencies = [
     "pyzmq>=27.3.0",
@@ -17,6 +19,11 @@ dependencies = [
 web = ["selectolax>=0.3"]            # CSS selectors in fetch_url
 pdf = ["markdown-it-py>=3", "reportlab>=4", "pypdf>=5"]  # markdown_to_pdf, read_pdf
 toolchain = ["selectolax>=0.3", "markdown-it-py>=3", "reportlab>=4", "pypdf>=5"]
+
+[project.urls]
+Homepage = "https://github.com/nimaiji/hoppers"
+Repository = "https://github.com/nimaiji/hoppers"
+Issues = "https://github.com/nimaiji/hoppers/issues"
 
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14.0"]

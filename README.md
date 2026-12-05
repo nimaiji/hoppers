@@ -37,27 +37,31 @@ loop and the prompt layout, so it stays small and adds very little time on top o
 
 ## Install
 
-Hoppers needs Python 3.12 or newer.
+Hoppers needs Python 3.12 or newer. Install it from [PyPI](https://pypi.org/project/hoppers/):
 
 ```bash
-git clone https://github.com/nimaiji/hoppers.git
-cd hoppers
-uv sync
+uv add hoppers
 ```
 
-Or add it to another project straight from GitHub:
+Or with pip:
 
 ```bash
-uv add git+https://github.com/nimaiji/hoppers.git
+pip install hoppers
 ```
 
 Optional extras for the built-in toolchain:
 
 ```bash
-uv sync --extra toolchain     # everything below
-uv sync --extra web           # CSS selectors in fetch_url
-uv sync --extra pdf           # markdown_to_pdf, read_pdf
+uv add "hoppers[toolchain]"    # everything below
+uv add "hoppers[web]"          # CSS selectors in fetch_url
+uv add "hoppers[pdf]"          # markdown_to_pdf, read_pdf
+
+pip install "hoppers[toolchain]"
+pip install "hoppers[web]"
+pip install "hoppers[pdf]"
 ```
+
+To work on this repository, clone it and use `uv sync`. See [Development](#development).
 
 ## Quick start
 
