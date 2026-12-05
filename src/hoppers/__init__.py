@@ -1,5 +1,12 @@
 """Hoppers: library for fast multi-agent software."""
 
+from importlib.metadata import PackageNotFoundError, version as _version
+
+try:
+    __version__ = _version("hoppers")
+except PackageNotFoundError:  # running from a source tree that is not installed
+    __version__ = "0+unknown"
+
 from hoppers.core.message import Message, Prompt, ToolCall
 from hoppers.llm import ChatModel, Chunk, Reply, Usage, connect_embedder, connect_llm
 from hoppers.providers._http import ProviderError
@@ -16,8 +23,11 @@ from hoppers.cache import CachedChatModel
 from hoppers.refs import RefError, Refs
 from hoppers.flow import Flow, Skipped
 from hoppers.llm import CallContext, current_call
+from hoppers.guard import Budget, BudgetExceeded, CircuitBreaker, CircuitOpen
+from hoppers.observe import CostTracker, JsonFormatter, LoggingObserver, Observer, Price
 
 __all__ = [
+    "__version__",
     "connect_llm",
     "connect_embedder",
     "ChatModel",
@@ -58,4 +68,13 @@ __all__ = [
     "Skipped",
     "CallContext",
     "current_call",
+    "Observer",
+    "LoggingObserver",
+    "JsonFormatter",
+    "CostTracker",
+    "Price",
+    "Budget",
+    "BudgetExceeded",
+    "CircuitBreaker",
+    "CircuitOpen",
 ]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import uuid
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable, Literal, Sequence
@@ -15,6 +16,8 @@ from hoppers.core.prompt import FullHistory, MemoryPolicy, assemble
 from hoppers.core.queue import SessionQueue, open_queues
 from hoppers.core.session import Session
 from hoppers.memory import Memory
+from hoppers.guard import Budget, CircuitBreaker
+from hoppers.observe import LLMCall, ToolCallInfo, TurnEnd, TurnError, TurnStart, notify
 from hoppers.refs import Refs
 from hoppers.llm import ChatModel, Reply, calling
 from hoppers.tools import Tool, ToolRegistry, ToolResult
@@ -97,6 +100,10 @@ class _TurnState:
     memory_read: asyncio.Task[str] | None = None
     # Set once the ready() hook has let this turn start.
     ready_checked: bool = False
+    # Identity and clocks for observers.
+    turn_id: str = field(default_factory=lambda: uuid.uuid4().hex[:16])
+    started_at: float = field(default_factory=time.time)
+    started_mono: float = field(default_factory=time.monotonic)
 
 
 def _new_turn(new_input: str, history_len: int, *, streaming: bool) -> _TurnState:
@@ -196,6 +203,9 @@ class App:
         profile: Profile = "interactive",
         ready: Callable[[Session], bool] | None = None,
         refs: Refs | None = None,
+        observers: Sequence[Any] = (),
+        budget: Budget | None = None,
+        circuit_breaker: CircuitBreaker | None = None,
     ) -> None:
         if profile not in PROFILES:
             known = ", ".join(f"'{n}'" for n in PROFILES)
@@ -232,6 +242,12 @@ class App:
         self._tool_concurrency = tool_concurrency
         self.profile: Profile = profile
         self._ready = ready
+        # Objects with on_turn_start / on_llm_call / ... hooks (hoppers.observe).
+        self.observers: list[Any] = list(observers)
+        self.budget = budget
+        self._breaker_template = circuit_breaker
+        # One breaker state per model connection, created on first use.
+        self._breakers: dict[int, CircuitBreaker] = {}
         # Sessions taken at turn start whose ready() check said no yet.
         self._parked: dict[str, Session] = {}
         self._registry = ToolRegistry(tools, timeout=tool_timeout, refs=refs)
@@ -498,6 +514,9 @@ class App:
             new_input, history_len=len(session.history), streaming=streaming
         )
         self._turns[session.id] = state
+        if self.observers:
+            notify(self.observers, "on_turn_start", TurnStart(
+                state.turn_id, session.id, session.role, state.started_at))
         if self._memory is not None:
             # Start the long-term memory lookup now, so it overlaps the
             # queue wait instead of delaying the first model call.
@@ -662,6 +681,27 @@ class App:
             await asyncio.sleep(min(0.005, remaining))
         return batch
 
+    def _breaker_for(self, llm: ChatModel) -> CircuitBreaker | None:
+        if self._breaker_template is None:
+            return None
+        key = id(llm)
+        if key not in self._breakers:
+            self._breakers[key] = self._breaker_template.clone()
+        return self._breakers[key]
+
+    def _before_call(self, llm: ChatModel, session_id: str) -> None:
+        """Refuse a model call when a budget is spent or the circuit is open."""
+        if self.budget is not None:
+            self.budget.check(session_id)
+        breaker = self._breaker_for(llm)
+        if breaker is not None:
+            breaker.before_call(getattr(llm, "model", ""))
+
+    def _call_failed(self, llm: ChatModel, exc: BaseException) -> None:
+        breaker = self._breaker_for(llm)
+        if breaker is not None:
+            breaker.failure(exc)
+
     async def _prepare_prompt(
         self, agent: Agent, session: Session, state: _TurnState
     ) -> Prompt:
@@ -705,6 +745,7 @@ class App:
         queue_wait: float,
         batch_size: int = 1,
     ) -> None:
+        self._before_call(llm, session.id)
         prompt = await self._prepare_prompt(agent, session, state)
 
         # Stream the LLM. A batch of one keeps this path so callers still
@@ -717,22 +758,26 @@ class App:
         # affinity header (ChatModel cache_key / affinity_header).
         # aclosing() releases the connection and its concurrency slot as soon
         # as the step ends, even when it ends early with an error.
-        with calling(session.id, role):
-            async with aclosing(llm.stream(prompt, self._tool_list)) as stream:
-                async for chunk in stream:
-                    if first_token_at is None:
-                        first_token_at = time.monotonic()
-                    if chunk.reply is not None:
-                        reply = chunk.reply
-                    if chunk.text and state.streaming:
-                        await self._emit(
-                            state,
-                            Event(
-                                kind="model_output",
-                                session_id=session.id,
-                                data=chunk.text,
-                            ),
-                        )
+        try:
+            with calling(session.id, role):
+                async with aclosing(llm.stream(prompt, self._tool_list)) as stream:
+                    async for chunk in stream:
+                        if first_token_at is None:
+                            first_token_at = time.monotonic()
+                        if chunk.reply is not None:
+                            reply = chunk.reply
+                        if chunk.text and state.streaming:
+                            await self._emit(
+                                state,
+                                Event(
+                                    kind="model_output",
+                                    session_id=session.id,
+                                    data=chunk.text,
+                                ),
+                            )
+        except Exception as exc:  # noqa: BLE001
+            self._call_failed(llm, exc)
+            raise
         if reply is None:
             raise RuntimeError(f"{llm!r} ended its stream without a reply.")
 
@@ -785,6 +830,18 @@ class App:
                     await self._fail_turn(session, state, outcome)
             return
 
+        allowed: list[tuple[Session, _TurnState, float]] = []
+        for item in ready:
+            try:
+                self._before_call(llm, item[0].id)
+            except Exception as exc:  # noqa: BLE001
+                await self._fail_turn(item[0], item[1], exc)
+                continue
+            allowed.append(item)
+        ready = allowed
+        if not ready:
+            return
+
         prepared: list[tuple[Session, _TurnState, float, Prompt]] = []
         prompts = await asyncio.gather(
             *[
@@ -811,6 +868,7 @@ class App:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
+            self._call_failed(llm, exc)
             for session, state, _wait, _messages in prepared:
                 await self._fail_turn(session, state, exc)
             return
@@ -828,6 +886,7 @@ class App:
             prepared, results, strict=True
         ):
             if isinstance(result, BaseException):
+                self._call_failed(llm, result)
                 await self._fail_turn(session, state, result)
                 continue
             if not isinstance(result, Reply):
@@ -873,16 +932,30 @@ class App:
     ) -> None:
         """Record the reply, then route the session to tools or end the turn."""
         prompt_tokens, cached_tokens = extract_tokens(response)
-        state.record.llm_steps.append(
-            LLMStep(
-                queue_wait=queue_wait,
-                time_to_first_output=first_token_at - call_start,
-                duration=call_end - call_start,
-                prompt_tokens=prompt_tokens,
-                cached_tokens=cached_tokens,
-                batch_size=batch_size,
-            )
+        usage = getattr(response, "usage", None)
+        output_tokens = getattr(usage, "output_tokens", None)
+        step = LLMStep(
+            queue_wait=queue_wait,
+            time_to_first_output=first_token_at - call_start,
+            duration=call_end - call_start,
+            prompt_tokens=prompt_tokens,
+            cached_tokens=cached_tokens,
+            batch_size=batch_size,
+            output_tokens=output_tokens,
         )
+        state.record.llm_steps.append(step)
+        if self.observers or self.budget is not None:
+            call = LLMCall(
+                state.turn_id, session.id, role, getattr(self._agents[role].llm, "model", ""),
+                state.step, time.time() - step.duration, step.duration,
+                step.time_to_first_output, queue_wait, batch_size,
+                prompt_tokens, cached_tokens, output_tokens)
+            if self.budget is not None:
+                self.budget.record(call)
+            notify(self.observers, "on_llm_call", call)
+        breaker = self._breaker_for(self._agents[role].llm)
+        if breaker is not None:
+            breaker.success()
 
         msg = response.message
         state.last_response = msg
@@ -1048,6 +1121,10 @@ class App:
             state.record.tool_runs.append(
                 ToolRun(name=name, queue_wait=per_wait, latency=latency, failed=result.failed)
             )
+            if self.observers:
+                notify(self.observers, "on_tool_call", ToolCallInfo(
+                    state.turn_id, session.id, initial_role, name,
+                    time.time() - latency, latency, per_wait, result.failed))
             await self._emit(
                 state,
                 Event(kind="tool_result", session_id=session.id, data=result),
@@ -1106,6 +1183,10 @@ class App:
 
         if self._trace is not None:
             self._trace.on_turn_complete(session.id, state.record)
+        if self.observers:
+            notify(self.observers, "on_turn_end", TurnEnd(
+                state.turn_id, session.id, session.role, reason, state.started_at,
+                time.monotonic() - state.started_mono, state.record))
         session.release()
         self._forget_session(session.id)
 
@@ -1134,6 +1215,10 @@ class App:
     ) -> None:
         if self._trace is not None:
             self._trace.on_turn_fail(session.id)
+        if self.observers:
+            notify(self.observers, "on_turn_error", TurnError(
+                state.turn_id, session.id, session.role, state.started_at,
+                time.monotonic() - state.started_mono, exc))
         try:
             session.release()
         except Exception:  # noqa: BLE001

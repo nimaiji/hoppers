@@ -46,6 +46,7 @@ class LLMStep:
     prompt_tokens: int | None = None
     cached_tokens: int | None = None
     batch_size: int = 1
+    output_tokens: int | None = None
 
 
 @dataclass
@@ -124,6 +125,15 @@ class TurnRecord:
         """Sum of cached tokens across all LLM steps, or ``None`` if any
         step is missing usage data."""
         vals = [s.cached_tokens for s in self.llm_steps]
+        if any(v is None for v in vals):
+            return None
+        return sum(v for v in vals if v is not None)  # type: ignore[misc]
+
+    @property
+    def output_tokens(self) -> int | None:
+        """Sum of generated tokens across all LLM steps, or ``None`` if any
+        step is missing usage data."""
+        vals = [s.output_tokens for s in self.llm_steps]
         if any(v is None for v in vals):
             return None
         return sum(v for v in vals if v is not None)  # type: ignore[misc]

@@ -33,6 +33,8 @@ loop and the prompt layout, so it stays small and adds very little time on top o
 - **Long-term memory.** `Memory` over a swappable `MemoryStore`, with optional embeddings.
 - **Response cache.** `CachedChatModel` skips repeated prompts for deterministic research runs.
 - **Live dashboard.** `hoppers.visualization.serve` shows the queue graph, sessions, and latency.
+- **Production tools.** `hoppers serve` runs an App as an HTTP service, `hoppers deploy` ships it
+  to Docker, Compose or Kubernetes, and observers give logs, OpenTelemetry, cost tracking, budgets and a circuit breaker.
 - **Light.** Four runtime dependencies: `pyzmq`, `pyyaml`, `httpx`, `sniffio`.
 
 ## Install
@@ -59,6 +61,11 @@ uv add "hoppers[pdf]"          # markdown_to_pdf, read_pdf
 pip install "hoppers[toolchain]"
 pip install "hoppers[web]"
 pip install "hoppers[pdf]"
+```
+
+```bash
+uv add "hoppers[serve]"        # hoppers serve and deployment images
+uv add "hoppers[otel]"         # OpenTelemetry traces and metrics
 ```
 
 To work on this repository, clone it and use `uv sync`. See [Development](#development).
@@ -162,6 +169,94 @@ you enable them, network tools refuse private and loopback addresses, and the ca
 arithmetic with `ast` instead of `eval`. These are guard rails, not a sandbox. Run untrusted
 models in a container. Details are in the [toolchain guide](src/hoppers/toolchain/README.md).
 
+## Running in production
+
+### Serve an App over HTTP
+
+```bash
+pip install "hoppers[serve]"
+hoppers serve myproject.agents:app --port 8000 --json-logs
+```
+
+`myproject.agents:app` is a Hoppers `App`, or a function that returns one.
+
+| Endpoint | What it does |
+| --- | --- |
+| `POST /v1/sessions/{id}/turns` | Body `{"input": "..."}`. Returns the reply as JSON, or Server-Sent Events with `Accept: text/event-stream`. `role` and `instruction` in the body set up a new session. An `Idempotency-Key` header replays a stored answer. |
+| `GET /healthz`, `GET /readyz` | Liveness, and readiness (503 while shutting down). |
+| `GET /metrics` | Prometheus text format: turns, in-flight turns, latency, tokens, queue wait, tool failures, sessions. |
+
+On shutdown the service stops accepting turns, lets running ones finish (30 seconds by default,
+`--grace`), then closes the App. Sessions live in the memory of one process, so with several
+replicas route each session id to the same replica.
+
+### Deploy
+
+Pick an environment, then deploy. Docker, Compose and Kubernetes are built in. They shell out to
+your own `docker` and `kubectl`, so there are no extra SDKs and no stored credentials.
+
+```python
+from hoppers.deploy import Docker
+
+target = Docker(app="myproject.agents:app", secrets=("OPENAI_API_KEY",))
+print(target.plan())     # files and commands, nothing is changed
+target.deploy()          # shows the plan, asks to confirm, builds and runs
+```
+
+```bash
+hoppers deploy plan   compose    myproject.agents:app
+hoppers deploy up     kubernetes myproject.agents:app --namespace prod --registry ghcr.io/me --secret OPENAI_API_KEY
+hoppers deploy status kubernetes myproject.agents:app --namespace prod
+```
+
+`render` writes plain files (Dockerfile, `compose.yml`, `k8s.yaml`) you can read and commit. Secret
+values are read from your environment when you deploy and are never written to those files.
+
+### Monitor
+
+```python
+from hoppers.otel import OTelObserver   # pip install "hoppers[otel]"
+
+app = hop.App(
+    agents,
+    observers=[
+        hop.LoggingObserver(),                                      # structured logs
+        hop.CostTracker({"gpt-4o": hop.Price(input=2.5, output=10)}),  # tokens and cost
+        OTelObserver(),                                             # traces and metrics
+    ],
+)
+```
+
+Observers see every turn, model call and tool call. One that raises is logged and skipped, so it
+never breaks a turn. Write your own by subclassing `hop.Observer`. Message text and tool arguments
+are never logged or traced. Prices are yours to supply, because they change.
+
+### Limits and failures
+
+```python
+app = hop.App(
+    agents,
+    budget=hop.Budget(max_cost=5.0, max_session_tokens=50_000,
+                      prices={"gpt-4o": hop.Price(input=2.5, output=10)}),
+    circuit_breaker=hop.CircuitBreaker(failure_threshold=5, reset_after=30),
+)
+```
+
+A turn that would pass a limit fails with `BudgetExceeded`; other sessions carry on. After repeated
+failures a model connection is refused with `CircuitOpen` and probed again after `reset_after`
+seconds. The HTTP layer already retries with backoff and honours `Retry-After`.
+
+### Help for your coding agent
+
+```bash
+hoppers install skills                  # asks which agent you use
+hoppers install skills --agent claude-code --agent cursor
+```
+
+Installs a short Hoppers guide where Claude Code, Cursor, Windsurf, Codex, GitHub Copilot or Gemini CLI
+read project instructions. Shared files such as `AGENTS.md` only get a marked block, and
+`--uninstall` removes it.
+
 ## Performance
 
 Hoppers ships with `evals/`, a benchmark harness that runs the same workload through Hoppers and
@@ -230,6 +325,8 @@ on `localhost` and needs no extra dependencies.
 | `src/hoppers/providers/` | OpenAI-compatible, Anthropic and Gemini adapters |
 | `src/hoppers/toolchain/` | Built-in tools ([guide](src/hoppers/toolchain/README.md)) |
 | `src/hoppers/visualization/` | Live dashboard |
+| `src/hoppers/deploy/` | Docker, Compose and Kubernetes deployment helpers |
+| `src/hoppers/serve.py`, `observe.py`, `otel.py`, `guard.py` | HTTP service, observers, OpenTelemetry, budgets and circuit breaker |
 | `evals/` | Benchmark harness against other frameworks ([guide](evals/README.md)) |
 | `tests/` | Pytest suite |
 
