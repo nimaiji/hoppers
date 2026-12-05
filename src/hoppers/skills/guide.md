@@ -90,6 +90,11 @@ guard rails, not a sandbox.
 system prompt. With `plan="review"` file changes are refused until `kit.plan.approve()`. Agents sharing a
 `TaskBoard` use `board_claim` / `board_complete`; give each its own `agent` name. GitHub writes and git
 commits are opt-in (`github_write=True`, `allow_commit=True`); pushing and merging are never offered.
+For long builds: `CodeKit(check=CommandCheck("pytest -q"))` makes `board_complete` refuse until the check passes; `Worktrees(repo)` gives each task its own branch (`create`, `land`); `review_task(llm, task, diff)` reviews a diff; `shell=DockerTools(folder, image=...)` runs commands in a container.
+
+`from hoppers import integrate as ig` connects services. Tools: `ig.SlackTools(allow_send=True, recipients=[...]).tools()` (also Telegram, Email, WhatsApp, Instagram, Discord, Twilio, Drive, Calendar, Notion); sending and writing are off by default. Channels: `ig.Router(app, [ig.TelegramChannel()], allow={"telegram": ["alice"]}).serve(port=8080)` gives each chat its own session. `hoppers add <connector>` saves credentials to `.env`.
+
+Long sessions: `App(memory_policy=hop.TokenBudget(8000, hop.LLMSummarizer(llm)))` bounds history; `hop.SQLiteSessionStore(path)` and `hoppers serve --session-db` keep sessions outside the process; `hop.SQLiteMemoryStore(path)` is durable long-term memory.
 
 ## Serving and deploying
 
@@ -99,5 +104,9 @@ commits are opt-in (`github_write=True`, `allow_commit=True`); pushing and mergi
 - `hoppers deploy plan|render|up|status|destroy docker|compose|kubernetes module:attr` writes a
   Dockerfile, compose file or manifests and runs `docker` or `kubectl`. Pass secrets with
   `--secret NAME`: values come from the environment and are never written to files.
-- Sessions live in the memory of one process. With several replicas, route a session id to the
-  same replica.
+- Sessions live in the memory of one process unless `hoppers serve --session-db sessions.db` (or
+  `create_service(store=hop.SQLiteSessionStore(...))`) is used; then restarts lose nothing and
+  replicas sharing the file can serve any session. Without it, route a session id to one replica.
+- Long sessions: `memory_policy=hop.TokenBudget(max_tokens, hop.LLMSummarizer(llm))` clips old tool
+  results and folds old messages into a summary. `hop.SQLiteMemoryStore(path)` is durable
+  long-term memory with a per-session cap.

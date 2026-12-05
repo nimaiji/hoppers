@@ -35,6 +35,8 @@ loop and the prompt layout, so it stays small and adds very little time on top o
 - **Live dashboard.** `hoppers.visualization.serve` shows the queue graph, sessions, and latency.
 - **Production tools.** `hoppers serve` runs an App as an HTTP service, `hoppers deploy` ships it
   to Docker, Compose or Kubernetes, and observers give logs, OpenTelemetry, cost tracking, budgets and a circuit breaker.
+- **Connectors.** `hoppers.integrate` gives agents tools for Telegram, Slack, email, WhatsApp,
+  Instagram, Discord, SMS, Google Drive and Calendar, and Notion, and lets people chat with an agent from them.
 - **Light.** Four runtime dependencies: `pyzmq`, `pyyaml`, `httpx`, `sniffio`.
 
 ## Install
@@ -185,6 +187,8 @@ tools, prompt = kit.tools(), kit.instructions()
 kit.plan.approve()                      # you approve the agent's plan before it edits
 ```
 
+For bigger projects it adds verify-before-done checks (`CommandCheck`), one git branch per task (`Worktrees`), diff review by a second model (`review_task`), a project map, a loop guard, resumable runs, and commands in a Docker container (`DockerTools`).
+
 Details are in the [code guide](src/hoppers/code/README.md).
 
 ## Running in production
@@ -205,8 +209,76 @@ hoppers serve myproject.agents:app --port 8000 --json-logs
 | `GET /metrics` | Prometheus text format: turns, in-flight turns, latency, tokens, queue wait, tool failures, sessions. |
 
 On shutdown the service stops accepting turns, lets running ones finish (30 seconds by default,
-`--grace`), then closes the App. Sessions live in the memory of one process, so with several
-replicas route each session id to the same replica.
+`--grace`), then closes the App. By default sessions live in the memory of one process, so with
+several replicas route each session id to the same replica. Add `--session-db sessions.db`
+(optionally `--session-ttl SECONDS`) to keep sessions in SQLite instead: they survive restarts, and
+replicas sharing the file can serve any session (see Long sessions below).
+
+### Long sessions
+
+By default a session's history grows without limit. Give the App a policy to bound it:
+
+```python
+app = hop.App(
+    {"npc": agent},
+    memory=hop.Memory(hop.SQLiteMemoryStore("memory.db")),   # durable, capped per session
+    memory_policy=hop.TokenBudget(
+        8_000,                                   # tokens of history plus summary
+        hop.LLMSummarizer(hop.connect_llm("openai", model="gpt-4.1-mini")),
+    ),
+)
+```
+
+When a session passes the budget, old tool results are clipped, then the oldest messages are folded
+into `session.short_memory` by the summarizer and also written to long-term memory. A tool call is
+never separated from its result, and a failing summarizer leaves the history untouched. Folding
+happens once and drops far below the budget, so the prompt prefix stays cacheable between folds.
+`hop.Compacting` (a message count) also accepts an `async` summarizer.
+
+To keep sessions outside the process, use a `SessionStore` (`hop.SQLiteSessionStore(path, ttl=...)`,
+or your own): `await store.load(id)` before a turn and `await store.save(session)` after.
+A save fails with `hop.SessionConflict` if another process saved the session in between.
+
+### Connectors
+
+`hoppers.integrate` works in two directions, and each is optional per service.
+
+```python
+from hoppers import integrate as ig
+
+# 1. Tools: give an agent actions it can call.
+tools = (
+    ig.SlackTools(allow_send=True, recipients=["C0123"]).tools()
+    + ig.EmailTools("me@gmail.com", app_password, provider="gmail").tools()
+)
+
+# 2. Channels: let people reach the agent. Each chat gets its own session.
+router = ig.Router(
+    app,
+    [ig.TelegramChannel(), ig.SlackChannel()],
+    allow={"telegram": ["alice"], "slack": "*"},
+)
+router.serve(port=8080)              # or router.mount(hoppers_service) next to hoppers serve
+```
+
+Services: `TelegramTools`, `SlackTools`, `EmailTools`, `WhatsAppTools`, `InstagramTools`,
+`DiscordTools`, `TwilioTools` (SMS), `DriveTools`, `CalendarTools` and `NotionTools`; channels
+exist for the messaging ones. Reading is on and writing is off: anything that sends, posts or
+uploads needs `allow_send=True` or `allow_write=True`, and `recipients=[...]` limits where
+messages may go. `Router` requires an `allow` list (or `open=True`), drops duplicate deliveries,
+rate limits each chat and verifies webhook signatures. Credentials come from arguments or
+environment variables and never show up in errors.
+
+Set up credentials from the terminal; values are saved to `.env` (which is added to `.gitignore`):
+
+```bash
+hoppers integrate                    # pick a connector from a menu
+hoppers add telegram                 # or name one
+hoppers integrate list               # which connectors are configured
+```
+
+Everything is plain HTTP, so tools need no extra install; webhooks need `hoppers[serve]`.
+See the [connector guide](src/hoppers/integrate/README.md).
 
 ### Deploy
 
@@ -343,6 +415,9 @@ on `localhost` and needs no extra dependencies.
 | `src/hoppers/providers/` | OpenAI-compatible, Anthropic and Gemini adapters |
 | `src/hoppers/toolchain/` | Built-in tools ([guide](src/hoppers/toolchain/README.md)) |
 | `src/hoppers/visualization/` | Live dashboard |
+| `src/hoppers/integrate/` | Connectors for messaging and productivity services ([guide](src/hoppers/integrate/README.md)) |
+| `src/hoppers/code/` | Coding harness for agents ([guide](src/hoppers/code/README.md)) |
+| `src/hoppers/sessions.py` | Session stores (memory, SQLite) |
 | `src/hoppers/deploy/` | Docker, Compose and Kubernetes deployment helpers |
 | `src/hoppers/serve.py`, `observe.py`, `otel.py`, `guard.py` | HTTP service, observers, OpenTelemetry, budgets and circuit breaker |
 | `evals/` | Benchmark harness against other frameworks ([guide](evals/README.md)) |
