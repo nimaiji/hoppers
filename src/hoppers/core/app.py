@@ -15,13 +15,14 @@ from hoppers.core.prompt import FullHistory, MemoryPolicy, assemble
 from hoppers.core.queue import SessionQueue, open_queues
 from hoppers.core.session import Session
 from hoppers.memory import Memory
+from hoppers.refs import Refs
 from hoppers.llm import ChatModel, Reply, calling
 from hoppers.tools import Tool, ToolRegistry, ToolResult
 
 _CHANGE_ROLE_NAME = "change_role"
 
 EventKind = Literal["model_output", "tool_result", "role_change", "end"]
-EndReason = Literal["no_tool_call", "step_limit"]
+EndReason = Literal["no_tool_call", "step_limit", "final_tool"]
 Profile = Literal["interactive", "bulk"]
 
 #: Defaults each profile fills in for settings the caller leaves out.
@@ -133,6 +134,9 @@ class App:
         Maximum agent LLM calls per turn.  Defaults to ``5``.
     tool_timeout:
         Optional timeout forwarded to :class:`~hoppers.tools.ToolRegistry`.
+    refs:
+        Optional :class:`~hoppers.refs.Refs`; ``{{scheme:name}}`` in tool
+        arguments is expanded before the tool runs.
     queue:
         Queue technology. ``"memory"`` (default) is the in-process aging
         queue. ``"zmq"`` is one ZeroMQ broker shared by every queue this
@@ -191,6 +195,7 @@ class App:
         tool_concurrency: int | None = None,
         profile: Profile = "interactive",
         ready: Callable[[Session], bool] | None = None,
+        refs: Refs | None = None,
     ) -> None:
         if profile not in PROFILES:
             known = ", ".join(f"'{n}'" for n in PROFILES)
@@ -229,7 +234,7 @@ class App:
         self._ready = ready
         # Sessions taken at turn start whose ready() check said no yet.
         self._parked: dict[str, Session] = {}
-        self._registry = ToolRegistry(tools, timeout=tool_timeout)
+        self._registry = ToolRegistry(tools, timeout=tool_timeout, refs=refs)
 
         # One agent queue + one tool queue per role, all sharing a backend.
         # This lets each role's tool calls run in parallel with other roles'
@@ -1055,6 +1060,22 @@ class App:
                     failed=result.failed,
                 )
             )
+
+        # A final tool ends the turn without another model call.
+        final_names = self._agents[initial_role].final_tools
+        if (
+            final_names
+            and session.role == initial_role
+            and all(not r.failed for r, *_ in outcomes)
+            and any(name in final_names for _, name, _, _ in outcomes)
+        ):
+            last = next(r for r, name, _, _ in reversed(outcomes) if name in final_names)
+            if self._trace is not None:
+                self._trace.on_tool_done(initial_role, session.id, initial_role)
+            await self._end_turn(
+                session, state, Message(author="agent", content=last.content), "final_tool"
+            )
+            return
 
         # Route back to the (possibly new) role's agent queue.
         final_role = session.role

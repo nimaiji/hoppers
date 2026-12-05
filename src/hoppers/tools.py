@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence, overload
 
 from hoppers.core.message import ToolCall
+from hoppers.refs import Refs
 
 if TYPE_CHECKING:
     from hoppers.core.session import Session
@@ -313,6 +314,10 @@ class ToolRegistry:
         present and does not need to be passed here.
     timeout:
         Maximum seconds for a single tool call.  ``None`` means no limit.
+    refs:
+        Optional :class:`~hoppers.refs.Refs`.  ``{{scheme:name}}`` in a
+        tool call's string arguments is expanded before the tool runs; a
+        reference that cannot be expanded fails the call with a message.
     """
 
     def __init__(
@@ -320,8 +325,10 @@ class ToolRegistry:
         tools: Sequence[Tool | Callable[..., Any]] = (),
         *,
         timeout: float | None = None,
+        refs: Refs | None = None,
     ) -> None:
         self._timeout = timeout
+        self._refs = refs
         self._tools: dict[str, Tool] = {}
 
         # Always register the built-in. Callers may also pass a tool named
@@ -397,6 +404,8 @@ class ToolRegistry:
             )
 
         try:
+            if self._refs is not None:
+                args = self._refs.expand(args)
             raw = await asyncio.wait_for(self._tools[name].run(args), timeout=self._timeout)
             return ToolResult(name=name, tool_call_id=call_id, content=str(raw))
         except Exception as exc:  # noqa: BLE001

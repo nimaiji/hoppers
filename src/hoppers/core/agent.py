@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Sequence
 
 if TYPE_CHECKING:
     from hoppers.llm import ChatModel
@@ -65,6 +65,12 @@ class Agent:
         Prompt prefixes to keep warm.  Defaults to ``[]``.
     cache_budget:
         Token budget for this agent's cache.  Defaults to ``None``.
+    final_tools:
+        Names of tools that finish the turn.  When a model reply calls one of
+        them and every call in that reply succeeds, the turn ends right after
+        the tools run, with the tool's output as the response.  This skips the
+        last model call that would only say "done", which saves one round trip
+        and its tokens per turn.  Defaults to none.
     """
 
     def __init__(
@@ -75,7 +81,9 @@ class Agent:
         cache_namespace: str | None = None,
         cache_prefixes: list[str] | None = None,
         cache_budget: int | None = None,
+        final_tools: Sequence[str] = (),
     ) -> None:
+        self.final_tools: frozenset[str] = frozenset(final_tools)
         self.instructions: str = instructions
         self.llm: ChatModel = llm
         self.cache: CacheHandle = CacheHandle(

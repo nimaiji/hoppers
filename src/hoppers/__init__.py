@@ -13,6 +13,8 @@ from hoppers.core.prompt import MemoryPolicy, FullHistory, Compacting
 from hoppers.core.app import App, Event, Result
 from hoppers.core.measure import TurnRecord
 from hoppers.cache import CachedChatModel
+from hoppers.refs import RefError, Refs
+from hoppers.flow import Flow, Skipped
 from hoppers.llm import CallContext, current_call
 
 __all__ = [
@@ -50,6 +52,10 @@ __all__ = [
     "Result",
     "TurnRecord",
     "CachedChatModel",
+    "Refs",
+    "RefError",
+    "Flow",
+    "Skipped",
     "CallContext",
     "current_call",
 ]

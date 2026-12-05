@@ -69,6 +69,24 @@ class KeyValueStore:
             self._save()
         return found
 
+    def resolve(self, name: str, *, skip: tuple[str, ...] = ("",), sep: str = "\n") -> str:
+        """Text for a ``{{kv:name}}`` reference (see :class:`hoppers.Refs`).
+
+        ``name`` is one key, or ``prefix*`` for every key starting with the
+        prefix, in sorted order, joined with *sep*.  Values equal to one of
+        *skip* (after stripping) are left out of a ``prefix*`` match.  Use
+        ``functools.partial(store.resolve, skip=("", "none"))`` to change that.
+        """
+        if name.endswith("*"):
+            prefix = name[:-1]
+            keys = sorted(k for k in self.data if k.startswith(prefix))
+            if not keys:
+                raise KeyError(f"no keys start with {prefix!r}")
+            return sep.join(v for k in keys if (v := self.data[k]).strip() not in skip)
+        if name not in self.data:
+            raise KeyError(f"no value for {name!r}")
+        return self.data[name]
+
     # -- tools ----------------------------------------------------------
 
     async def kv_set(self, key: str, value: str) -> str:
