@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import time
 import uuid
 from contextlib import aclosing
@@ -976,6 +977,18 @@ class App:
                 self._trace.on_route_to_tools(session.id, role)
             return
 
+        if tool_calls:
+            # Keep history valid: every tool call needs a matching tool message.
+            for tc in tool_calls:
+                session.history.append(
+                    Message(
+                        author="tool",
+                        content="Not run: the step limit for this turn was reached.",
+                        tool_call_id=tc.id if tc.id else None,
+                        failed=True,
+                    )
+                )
+
         reason: EndReason = (
             "step_limit" if tool_calls and not under_limit else "no_tool_call"
         )
@@ -1178,6 +1191,8 @@ class App:
             )
 
         summary = self._memory_policy.compact(session)
+        if inspect.isawaitable(summary):
+            summary = await summary
         if summary is not None and self._memory is not None:
             await self._memory.write(session, summary)
 

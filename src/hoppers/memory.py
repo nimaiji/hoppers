@@ -79,18 +79,23 @@ class InMemoryStore:
     embeddings.  Without one, they are ranked by word overlap with the
     query, newest first on ties.  Either way every stored text of the
     session is a candidate, so a read returns up to ``k`` texts whenever
-    the session has any.
+    the session has any.  With *max_per_session*, the oldest texts of a
+    session are dropped once it holds more than that many.
     """
 
-    def __init__(self, embedder: Embedder | None = None) -> None:
+    def __init__(self, embedder: Embedder | None = None, *, max_per_session: int | None = None) -> None:
         self.embedder = embedder
+        self.max_per_session = max_per_session
         self._entries: dict[str, list[_Entry]] = defaultdict(list)
 
     async def add(self, session_id: str, text: str) -> None:
         entry = _Entry(text=text, words=_words(text))
         if self.embedder is not None:
             entry.vector = (await self.embedder.embed([text]))[0]
-        self._entries[session_id].append(entry)
+        entries = self._entries[session_id]
+        entries.append(entry)
+        if self.max_per_session is not None and len(entries) > self.max_per_session:
+            del entries[: len(entries) - self.max_per_session]  # drop the oldest
 
     async def search(self, session_id: str, query: str, k: int) -> list[str]:
         entries = self._entries.get(session_id)
@@ -110,6 +115,83 @@ class InMemoryStore:
 
     def __len__(self) -> int:
         return sum(len(v) for v in self._entries.values())
+
+
+class SQLiteMemoryStore:
+    """A durable :class:`MemoryStore` in a SQLite file (standard library).
+
+    Ranking is the same as :class:`InMemoryStore`: cosine similarity with an
+    *embedder*, word overlap without.  Each session keeps at most
+    *max_per_session* texts; the oldest are deleted as new ones arrive.
+    """
+
+    def __init__(
+        self, path: str, embedder: Embedder | None = None, *, max_per_session: int | None = 500
+    ) -> None:
+        import sqlite3
+        import threading
+
+        self.embedder = embedder
+        self.max_per_session = max_per_session
+        self._lock = threading.Lock()
+        self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA busy_timeout=5000")
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS memories (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "session_id TEXT NOT NULL, text TEXT NOT NULL, vector TEXT)"
+        )
+        self._db.execute("CREATE INDEX IF NOT EXISTS memories_session ON memories(session_id, id)")
+
+    def _run(self, sql: str, args: tuple = ()) -> list[tuple]:
+        with self._lock:
+            return self._db.execute(sql, args).fetchall()
+
+    async def add(self, session_id: str, text: str) -> None:
+        import asyncio
+        import json
+
+        vector = None
+        if self.embedder is not None:
+            vector = json.dumps((await self.embedder.embed([text]))[0])
+        await asyncio.to_thread(
+            self._run, "INSERT INTO memories(session_id, text, vector) VALUES (?, ?, ?)", (session_id, text, vector)
+        )
+        if self.max_per_session is not None:
+            await asyncio.to_thread(
+                self._run,
+                "DELETE FROM memories WHERE session_id=? AND id NOT IN "
+                "(SELECT id FROM memories WHERE session_id=? ORDER BY id DESC LIMIT ?)",
+                (session_id, session_id, self.max_per_session),
+            )
+
+    async def search(self, session_id: str, query: str, k: int) -> list[str]:
+        import asyncio
+        import json
+
+        if k <= 0:
+            return []
+        rows = await asyncio.to_thread(
+            self._run, "SELECT text, vector FROM memories WHERE session_id=? ORDER BY id", (session_id,)
+        )
+        if not rows:
+            return []
+        if self.embedder is not None:
+            qv = (await self.embedder.embed([query]))[0]
+            scored = [
+                (_cosine(qv, json.loads(v)) if v else 0.0, i) for i, (_t, v) in enumerate(rows)
+            ]
+        else:
+            qw = _words(query)
+            scored = []
+            for i, (t, _v) in enumerate(rows):
+                w = _words(t)
+                scored.append((len(qw & w) / (len(w) or 1), i))
+        scored.sort(key=lambda s: (s[0], s[1]), reverse=True)
+        return [rows[i][0] for _score, i in scored[:k]]
+
+    def close(self) -> None:
+        self._db.close()
 
 
 # ---------------------------------------------------------------------------

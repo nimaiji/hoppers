@@ -138,6 +138,29 @@ async def test_step_limit_ends_turn() -> None:
     assert len(fake.calls) == 3
 
 
+async def test_step_limit_keeps_history_valid_for_next_submit() -> None:
+    calls = [
+        {"name": "speak", "args": {"text": "a"}, "id": "c1", "type": "tool_call"},
+        {"name": "speak", "args": {"text": "b"}, "id": "c2", "type": "tool_call"},
+    ]
+    agent, fake = _agent(
+        "Role.", [ai(content="", tool_calls=calls), ai(content="done")]
+    )
+
+    async with App(agents={"guard": agent}, tools=[speak], max_steps=1) as app:
+        npc = app.session("n", role="guard", instruction=".")
+        first = await app.submit(npc, "loop")
+        assert first.reason == "step_limit"
+        await app.submit(npc, "again")
+
+    msgs = fake.calls[1].messages
+    for call_id in ("c1", "c2"):
+        assert any(
+            m.author == "tool" and m.tool_call_id == call_id and m.failed
+            for m in msgs
+        )
+
+
 # ---------------------------------------------------------------------------
 # Stream event order
 # ---------------------------------------------------------------------------

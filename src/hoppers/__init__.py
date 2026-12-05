@@ -15,8 +15,9 @@ from hoppers.core.session import Session
 from hoppers.core.queue import Queue, SessionQueue, connect_queue
 from hoppers.core.zmq_queue import ZmqBroker, ZmqQueue
 from hoppers.tools import Tool, ToolRegistry, ToolResult, tool
-from hoppers.memory import Embedder, InMemoryStore, Memory, MemoryStore
-from hoppers.core.prompt import MemoryPolicy, FullHistory, Compacting
+from hoppers.memory import Embedder, InMemoryStore, Memory, MemoryStore, SQLiteMemoryStore
+from hoppers.core.prompt import Compacting, FullHistory, LLMSummarizer, MemoryPolicy, TokenBudget
+from hoppers.sessions import InMemorySessionStore, SessionConflict, SessionStore, SQLiteSessionStore
 from hoppers.core.app import App, Event, Result
 from hoppers.core.measure import TurnRecord
 from hoppers.cache import CachedChatModel
@@ -57,6 +58,13 @@ __all__ = [
     "MemoryPolicy",
     "FullHistory",
     "Compacting",
+    "TokenBudget",
+    "LLMSummarizer",
+    "SessionStore",
+    "InMemorySessionStore",
+    "SQLiteSessionStore",
+    "SessionConflict",
+    "SQLiteMemoryStore",
     "App",
     "Event",
     "Result",

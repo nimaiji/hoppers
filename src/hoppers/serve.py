@@ -13,8 +13,9 @@ Endpoints
 ``GET /healthz``  liveness. ``GET /readyz``  readiness (503 while draining).
 ``GET /metrics``  Prometheus text format.
 
-Sessions live in this process. With more than one replica, route a session
-id to the same replica.
+Sessions live in this process unless ``create_service(store=...)`` or
+``--session-db PATH`` gives them a store (see :mod:`hoppers.sessions`).
+Without a store, route a session id to the same replica.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from collections import OrderedDict
 from typing import Any
 
 from hoppers.core.app import App
+from hoppers.sessions import SessionConflict, SessionStore
 from hoppers.core.session import Session
 
 
@@ -114,8 +116,16 @@ def create_service(
     grace: float = 30.0,
     max_sessions: int = 10_000,
     idempotency_cache: int = 1_000,
+    store: SessionStore | None = None,
 ):
-    """Build the Starlette application for ``app``."""
+    """Build the Starlette application for ``app``.
+
+    With a *store*, each turn loads its session from the store and saves it
+    when the turn ends, so nothing is kept in this process between turns:
+    restarts lose nothing and any replica can serve any session.  If two
+    replicas run turns for one session at the same time, the second to
+    finish gets 409.
+    """
     from contextlib import asynccontextmanager
 
     from starlette.applications import Starlette
@@ -130,11 +140,15 @@ def create_service(
     stored: OrderedDict[str, dict[str, Any]] = OrderedDict()
     state = {"draining": False}
 
-    def get_session(sid: str, body: dict[str, Any]) -> Session:
-        if sid in sessions:
+    async def get_session(sid: str, body: dict[str, Any]) -> Session:
+        if store is not None:
+            found = await store.load(sid)
+            if found is not None:
+                return found
+        elif sid in sessions:
             sessions.move_to_end(sid)
             return sessions[sid]
-        if len(sessions) >= max_sessions:
+        if store is None and len(sessions) >= max_sessions:
             for old in list(sessions):  # evict the least recently used idle session
                 if old not in busy:
                     del sessions[old]
@@ -146,7 +160,8 @@ def create_service(
             role=body.get("role") or default_role,
             instruction=body.get("instruction", instruction),
         )
-        sessions[sid] = s
+        if store is None:
+            sessions[sid] = s
         return s
 
     async def turn(request: Request):
@@ -166,7 +181,7 @@ def create_service(
         if sid in busy:
             return JSONResponse({"error": "session already has a turn running"}, status_code=409)
         try:
-            session = get_session(sid, body)
+            session = await get_session(sid, body)
         except ValueError as e:  # unknown role
             return JSONResponse({"error": str(e)}, status_code=400)
         except OverflowError:
@@ -188,6 +203,8 @@ def create_service(
                 try:
                     async for ev in app.stream(session, text):
                         yield f"data: {json.dumps(_event(ev), default=str)}\n\n"
+                    if store is not None:
+                        await store.save(session)
                     ok = True
                 except Exception as e:
                     yield f"event: error\ndata: {json.dumps({'error': str(e)})}\n\n"
@@ -200,6 +217,11 @@ def create_service(
 
         try:
             result = await app.submit(session, text)
+            if store is not None:
+                await store.save(session)
+        except SessionConflict:
+            done(False)
+            return JSONResponse({"error": "session was changed by another turn"}, status_code=409)
         except Exception as e:
             done(False)
             return _error_response(e)
@@ -272,6 +294,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--instruction", default="")
     p.add_argument("--json-logs", action="store_true", help="log one JSON object per line")
     p.add_argument("--log-level", default="INFO")
+    p.add_argument("--session-db", default=None, metavar="PATH",
+                   help="keep sessions in this SQLite file so they survive restarts")
+    p.add_argument("--session-ttl", type=float, default=None, help="seconds to keep an idle stored session")
     p.add_argument("--grace", type=float, default=30.0, help="seconds to let running turns finish on shutdown")
     a = p.parse_args(argv)
     try:
@@ -292,7 +317,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if not any(isinstance(o, LoggingObserver) for o in loaded.observers):
         loaded.observers.append(LoggingObserver())
-    service = create_service(loaded, role=a.role, instruction=a.instruction, grace=a.grace)
+    store = None
+    if a.session_db:
+        from hoppers.sessions import SQLiteSessionStore
+
+        store = SQLiteSessionStore(a.session_db, ttl=a.session_ttl)
+    service = create_service(loaded, role=a.role, instruction=a.instruction, grace=a.grace, store=store)
     uvicorn.run(service, host=a.host, port=a.port, timeout_graceful_shutdown=int(a.grace) + 5)
     return 0
 

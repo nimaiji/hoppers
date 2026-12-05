@@ -47,6 +47,8 @@ class Session:
 
         self.history: list[Message] = []
         self.short_memory: str = ""
+        #: Set by a session store: the stored version this object was loaded at.
+        self.version: int = 0
 
         self._holder: str | None = None
 
