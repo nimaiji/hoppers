@@ -169,6 +169,24 @@ you enable them, network tools refuse private and loopback addresses, and the ca
 arithmetic with `ast` instead of `eval`. These are guard rails, not a sandbox. Run untrusted
 models in a container. Details are in the [toolchain guide](src/hoppers/toolchain/README.md).
 
+### Coding agents
+
+`hoppers.code` is a harness for agents that write code. `CodeKit` bundles sandboxed file tools
+(read, exact edit, multi-edit, undo), fast search (`grep` via ripgrep when installed, `glob`,
+`outline`, `find_symbol`), git tools (`git_status`, `git_diff`, `apply_patch`, opt-in branch and
+commit), GitHub tools (PRs, issues, checks; writes opt-in), a plan-first gate, a todo list, and a
+`TaskBoard` that several agents claim work from. No extra install is needed.
+
+```python
+from hoppers.code import CodeKit, TaskBoard
+
+kit = CodeKit("./project", agent="writer", plan="review", board=TaskBoard("board.db"))
+tools, prompt = kit.tools(), kit.instructions()
+kit.plan.approve()                      # you approve the agent's plan before it edits
+```
+
+Details are in the [code guide](src/hoppers/code/README.md).
+
 ## Running in production
 
 ### Serve an App over HTTP

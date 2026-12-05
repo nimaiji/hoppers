@@ -3,6 +3,11 @@
 All notable changes to Hoppers are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- `hoppers.code`: a coding harness for agents. `CodeKit` wires sandboxed file tools (exact edits, multi-edit, undo, read-before-edit, secret files protected), fast search (`grep` with ripgrep or a Python fallback, `glob`, `outline`, `find_symbol`), git tools (status, diff, log, `apply_patch` with dry run, opt-in branch and commit), GitHub tools over REST (PRs, issues, checks, code search; opt-in writes), a plan-first gate (`PlanTools`, approved by you or a reviewer agent), a todo list, and a `TaskBoard` (SQLite, atomic claims, priorities, dependencies, leases) that several agents share. No extra install needed.
+
 ## [0.2.0] - 2026-12-05
 
 ### Added

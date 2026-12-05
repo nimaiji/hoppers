@@ -85,6 +85,12 @@ asyncio.run(main())
 safe set. Paths cannot escape `root`, and network tools refuse private addresses. These are
 guard rails, not a sandbox.
 
+`from hoppers.code import CodeKit` is the coding harness: `CodeKit(root, agent=..., plan="auto"|"review", board=TaskBoard(path), shell=True, github="owner/name")`.
+`kit.tools()` gives file, search, git, plan, todo and board tools; `kit.instructions()` gives a matching
+system prompt. With `plan="review"` file changes are refused until `kit.plan.approve()`. Agents sharing a
+`TaskBoard` use `board_claim` / `board_complete`; give each its own `agent` name. GitHub writes and git
+commits are opt-in (`github_write=True`, `allow_commit=True`); pushing and merging are never offered.
+
 ## Serving and deploying
 
 - `hoppers serve module:attr --port 8000` runs an `App` as an HTTP service with
