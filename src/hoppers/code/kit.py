@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal, Sequence
+from typing import Any, Literal, Sequence
 
 from hoppers.code.board import TaskBoard
 from hoppers.code.git import GitTools
 from hoppers.code.github import GitHubTools
+from hoppers.code.loopguard import guard_loops
 from hoppers.code.plan import PlanTools, TodoList
+from hoppers.code.sandbox import DockerTools
 from hoppers.code.workspace import CodeTools
 from hoppers.toolchain.shell import ShellTools
 from hoppers.tools import Tool
@@ -54,10 +56,16 @@ class CodeKit:
     board:
         A shared :class:`TaskBoard`.  The agent's tools are bound to *agent*.
     shell:
-        ``False``: no shell.  ``True``: ``run_command`` limited to
-        ``test_commands``.  Or give your own list of allowed programs.
+        ``False``: no shell.  ``True``: ``run_command`` limited to a list of test and build
+        programs.  A list: your own allowed programs.  A ``DockerTools``: commands run in a
+        throwaway container instead of on your machine.
+    loop_guard:
+        Refuse the same tool call (same arguments) made this many times in a row; ``None`` to turn off.
     todo:
         Add the todo list.
+    check:
+        A ``CommandCheck`` (or any ``(task, cwd) -> CheckResult``): ``board_complete`` then
+        refuses to finish a task until the check passes in the project root.
     """
 
     def __init__(
@@ -73,12 +81,16 @@ class CodeKit:
         github_write: bool = False,
         github_token: str | None = None,
         board: TaskBoard | None = None,
-        shell: bool | Sequence[str] = False,
+        shell: bool | Sequence[str] | DockerTools = False,
         todo: bool = True,
         require_read: bool = True,
+        check: Any = None,
+        loop_guard: int | None = 3,
     ) -> None:
         self.agent = agent
         self.board = board
+        self.check = check
+        self.loop_guard = loop_guard
         self.plan: PlanTools | None = PlanTools(auto_approve=(plan == "auto")) if plan and not read_only else None
         self.todo: TodoList | None = TodoList() if todo else None
         gate = self.plan.gate if self.plan else None
@@ -89,8 +101,10 @@ class CodeKit:
             if github
             else None
         )
-        self.shell: ShellTools | None = None
-        if shell and not read_only:
+        self.shell: ShellTools | DockerTools | None = None
+        if isinstance(shell, DockerTools):
+            self.shell = None if read_only else shell
+        elif shell and not read_only:
             allowed = None if shell is True else list(shell)
             self.shell = ShellTools(
                 root,
@@ -114,10 +128,10 @@ class CodeKit:
         if self.todo:
             out += self.todo.tools()
         if self.board:
-            out += self.board.tools(self.agent)
+            out += self.board.tools(self.agent, check=self.check, cwd=self.root)
         if self.shell:
             out += [t for t in self.shell.tools() if t.name == "run_command"]
-        return out
+        return guard_loops(out, max_repeats=self.loop_guard) if self.loop_guard else out
 
     def instructions(self, extra: str = "") -> str:
         """A system prompt for a coding agent that matches the tools in this kit."""

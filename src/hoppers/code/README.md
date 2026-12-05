@@ -29,8 +29,10 @@ print(kit.context())                # plan, todos and board as text
 | `git`, `allow_commit` | Git tools. `allow_commit` adds `git_branch` and `git_commit`. |
 | `github`, `github_write`, `github_token` | `True` (uses `origin`) or `"owner/name"`. Writes are opt-in. |
 | `board` | A `TaskBoard` shared by several agents. |
-| `shell` | `True` allows test runners and build tools; or pass your own list of programs. |
+| `shell` | `True` allows test runners and build tools; a list of programs; or a `DockerTools` to run commands in a container. |
 | `todo` | Per-task todo list (default on). |
+| `check` | A `CommandCheck`: `board_complete` refuses until it passes. |
+| `loop_guard` | Refuse the same tool call this many times in a row (default 3). |
 
 ## Tools
 
@@ -83,6 +85,39 @@ board.add("test the parser", depends_on=[parse.id])
 writer = CodeKit("./project", agent="writer", board=board)
 tester = CodeKit("./project", agent="tester", board=board)
 ```
+
+## Bigger projects
+
+Three pieces keep a long, multi-agent build honest. All are optional.
+
+**Verify before done** (`CommandCheck`). A task counts as done only when a
+command passes, and the *program* runs it, not the model. Give it a default
+(`CommandCheck("pytest -q")`) or set one per task (`board.add(..., check="pytest tests/test_parser.py -q")`).
+Pass it to `CodeKit(check=...)` or `board.tools(agent, check=..., cwd=...)`, and
+`board_complete` refuses with the command's output until it passes. Each
+failure is counted on the task (`failures`) and its output is kept in `result`.
+Only allowlisted programs run (override with `allowed=`).
+
+**One branch per task** (`Worktrees`). `create(task_id)` gives a task its own
+git branch and folder, so parallel workers never touch the same files.
+`land(task_id)` commits it and merges it into the main branch. If main moved and
+the merge conflicts, the conflict is left in the task's folder for the worker to
+resolve, and `land` is called again. `diff(task_id)` shows what the task changed.
+`Worktrees.init_repo(path)` makes a repository with a first commit.
+
+**Review** (`review_task`). A second model reads the diff against the task and
+answers approved or not, with notes. An unreadable answer is treated as
+approved (and flagged `parsed=False`) so a flaky reviewer does not stall a run.
+`board.reopen(id, note)` sends a rejected task back with the notes, and counts
+as a failed attempt.
+
+**Long runs.**
+- `project_map` (a `CodeTools` tool) gives a worker the whole project at a glance: each source file with its classes and functions, and which project files it imports. Tests are listed last, so a long map keeps the real code.
+- Loop guard: `CodeKit` refuses a tool call repeated with identical arguments 3 times in a row (`loop_guard=None` turns it off, `guard_loops(tools)` wraps any tool list). The refusal tells the model to change approach.
+- `TaskBoard.recover()` puts every claimed task back to `todo` after a crash, and `TaskBoard.report()` writes a markdown summary of all tasks, outcomes and failed attempts. The board file is the run's state, so a stopped run resumes from it.
+- Token and cost limits come from `hoppers.Budget` on each `App`; share one `Budget` across the apps of a run.
+
+**Commands in a container** (`DockerTools`). `CodeKit(shell=DockerTools(folder, image=...))` runs `run_command` in a throwaway container: the project at `/work`, no network, memory and CPU caps, read-only root, no capabilities, your user id. The image must contain your test tools. The library's tests check the exact `docker run` line and run it through a fake `docker`, but have not run it against a real daemon.
 
 ## Safety
 

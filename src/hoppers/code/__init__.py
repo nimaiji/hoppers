@@ -32,24 +32,46 @@ board     board_list board_get board_claim board_complete              -
 shell     run_command (opt-in, allowlist)                              -
 ========  ===========================================================  ===========
 
+For larger projects: ``CommandCheck`` makes a task count as done only when a
+command passes, ``Worktrees`` gives each task its own git branch and folder and
+merges it back, ``review_task`` has a second model review the diff, ``DockerTools``
+runs commands in a container, and ``project_map`` / ``guard_loops`` / ``TaskBoard.report``
+help on long runs.
+
 ``ripgrep`` (``rg``) is used for ``grep`` when installed; otherwise a
 pure-Python search runs.  Nothing here is a security boundary: see the
 README.
 """
 
-from hoppers.code.board import BoardError, BoardTask, TaskBoard
+from hoppers.code.board import BoardError, BoardTask, CheckFailed, TaskBoard
 from hoppers.code.git import GitTools
 from hoppers.code.github import GitHubTools
 from hoppers.code.kit import CODING_PROMPT, CodeKit
+from hoppers.code.loopguard import guard_loops
 from hoppers.code.plan import PlanTools, TodoItem, TodoList
+from hoppers.code.sandbox import DockerTools
+from hoppers.code.review import Review, parse_review, review_task
+from hoppers.code.verify import CheckResult, CommandCheck
 from hoppers.code.workspace import CodeTools
+from hoppers.code.worktree import GitError, Landing, Worktrees
 
 __all__ = [
     "BoardError",
     "BoardTask",
+    "CheckFailed",
+    "CheckResult",
+    "CommandCheck",
+    "GitError",
+    "Landing",
+    "Review",
+    "Worktrees",
+    "guard_loops",
+    "parse_review",
+    "review_task",
     "CODING_PROMPT",
     "CodeKit",
     "CodeTools",
+    "DockerTools",
     "GitHubTools",
     "GitTools",
     "PlanTools",

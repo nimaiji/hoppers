@@ -279,6 +279,30 @@ class CodeTools:
 
         return await asyncio.to_thread(work)
 
+    async def project_map(self, max_chars: int = 6000, path: str = ".") -> str:
+        """A compact map of the project: every source file with its classes and functions, and which files import which. Use it first on an unfamiliar codebase, then read_file only what you need."""
+        base = self._path(path)
+
+        def work() -> str:
+            files = [f for f in self._iter_files(base) if f.suffix in _OUTLINE_SUFFIXES]
+            if not files:
+                return "no source files yet"
+            mods = {self.box.rel(f)[:-3].replace(os.sep, "."): self.box.rel(f) for f in files if f.suffix == ".py"}
+            lines = [f"{len(files)} source files"]
+            # tests last, so a long map keeps the real code
+            files.sort(key=lambda f: (_is_test(f), self.box.rel(f)))
+            for f in files:
+                rel = self.box.rel(f)
+                symbols = [ln.strip() for ln in _outline_text(f).splitlines()]
+                names = [re.sub(r"^\d+\s+", "", x) for x in symbols if not x.split(None, 1)[-1].startswith(("def _", "async def _"))]
+                lines.append(f"{rel}" + (f"  (imports: {', '.join(_py_imports(f, mods))})" if f.suffix == ".py" and _py_imports(f, mods) else ""))
+                lines += [f"    {n}" for n in names[:25]]
+                if len(names) > 25:
+                    lines.append(f"    [... {len(names) - 25} more]")
+            return truncate("\n".join(lines), max_chars, note="map")
+
+        return await asyncio.to_thread(work)
+
     # -- change tools ---------------------------------------------------
 
     async def write_file(self, path: str, content: str) -> str:
@@ -348,7 +372,7 @@ class CodeTools:
     # -- registry -------------------------------------------------------
 
     def tools(self) -> list[Tool]:
-        fns: list[Any] = [self.read_file, self.glob, self.grep, self.outline, self.find_symbol]
+        fns: list[Any] = [self.read_file, self.glob, self.grep, self.outline, self.find_symbol, self.project_map]
         if not self.box.read_only:
             fns += [self.edit_file, self.multi_edit, self.write_file, self.undo]
         return [Tool(f, name=f.__name__) for f in fns]
@@ -442,3 +466,26 @@ def _near_miss(text: str, old: str) -> str:
         if first in line:
             return f" (the first line of it does appear at line {i}; check whitespace and the following lines)"
     return ""
+
+
+def _is_test(f: Path) -> bool:
+    return f.name.startswith("test_") or f.name.endswith(("_test.py", ".test.ts", ".test.js", ".spec.ts", ".spec.js")) or "tests" in f.parts
+
+
+def _py_imports(f: Path, mods: dict[str, str]) -> list[str]:
+    """Project files a Python file imports (by module name)."""
+    try:
+        tree = ast.parse(f.read_text(encoding="utf-8"))
+    except (SyntaxError, UnicodeDecodeError, OSError):
+        return []
+    found: list[str] = []
+    for node in ast.walk(tree):
+        names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""] if isinstance(node, ast.ImportFrom) and not node.level else []
+        if isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            names += [f"{node.module}.{a.name}" for a in node.names]
+        for n in names:
+            while n and n not in mods:
+                n = n.rpartition(".")[0]
+            if n and mods[n] not in found and mods[n] != str(f.name):
+                found.append(mods[n])
+    return found[:8]

@@ -19,6 +19,14 @@ class BoardError(Exception):
     """A board operation was refused (already claimed, unmet dependency, ...)."""
 
 
+class CheckFailed(BoardError):
+    """``complete`` was refused because the verification check did not pass."""
+
+    def __init__(self, task_id: int, output: str, failures: int) -> None:
+        super().__init__(f"task #{task_id} is not done: the check failed (attempt {failures}). Fix the problems, then complete it again.\n{output}")
+        self.task_id, self.output, self.failures = task_id, output, failures
+
+
 @dataclass
 class BoardTask:
     id: int
@@ -32,9 +40,12 @@ class BoardTask:
     lease_until: float = 0.0
     created: float = 0.0
     updated: float = 0.0
+    check: str = ""
+    failures: int = 0
 
     def line(self) -> str:
         who = f" @{self.assignee}" if self.assignee else ""
+        who += f" (failed checks: {self.failures})" if self.failures else ""
         dep = f" after {','.join(map(str, self.depends_on))}" if self.depends_on else ""
         return f"#{self.id} [{self.status}] p{self.priority} {self.title}{who}{dep}"
 
@@ -69,15 +80,19 @@ class TaskBoard:
             "id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', "
             "status TEXT NOT NULL DEFAULT 'todo', assignee TEXT NOT NULL DEFAULT '', priority INTEGER NOT NULL DEFAULT 0, "
             "depends_on TEXT NOT NULL DEFAULT '[]', result TEXT NOT NULL DEFAULT '', lease_until REAL NOT NULL DEFAULT 0, "
-            "created REAL NOT NULL, updated REAL NOT NULL)"
+            "created REAL NOT NULL, updated REAL NOT NULL, check_cmd TEXT NOT NULL DEFAULT '', failures INTEGER NOT NULL DEFAULT 0)"
         )
+        cols = {r["name"] for r in self._db.execute("PRAGMA table_info(tasks)")}
+        if "check_cmd" not in cols:  # board file made by an older version
+            self._db.execute("ALTER TABLE tasks ADD COLUMN check_cmd TEXT NOT NULL DEFAULT ''")
+            self._db.execute("ALTER TABLE tasks ADD COLUMN failures INTEGER NOT NULL DEFAULT 0")
 
     def close(self) -> None:
         self._db.close()
 
     # -- python API -----------------------------------------------------
 
-    def add(self, title: str, description: str = "", *, priority: int = 0, depends_on: list[int] | tuple[int, ...] = ()) -> BoardTask:
+    def add(self, title: str, description: str = "", *, priority: int = 0, depends_on: list[int] | tuple[int, ...] = (), check: str = "") -> BoardTask:
         if not title.strip():
             raise BoardError("a task needs a title")
         now = time.time()
@@ -86,8 +101,8 @@ class TaskBoard:
                 if self._row(d) is None:
                     raise BoardError(f"dependency #{d} does not exist")
             cur = self._db.execute(
-                "INSERT INTO tasks (title, description, priority, depends_on, created, updated) VALUES (?,?,?,?,?,?)",
-                (title.strip(), description, priority, json.dumps(list(depends_on)), now, now),
+                "INSERT INTO tasks (title, description, priority, depends_on, created, updated, check_cmd) VALUES (?,?,?,?,?,?,?)",
+                (title.strip(), description, priority, json.dumps(list(depends_on)), now, now, check),
             )
             return self.get(int(cur.lastrowid))
 
@@ -153,7 +168,18 @@ class TaskBoard:
             raise BoardError(f"task #{id} is not claimed by {agent}")
         return row
 
-    def complete(self, agent: str, id: int, result: str = "") -> BoardTask:
+    def complete(self, agent: str, id: int, result: str = "", *, check: Any = None, cwd: Any = None) -> BoardTask:
+        """Mark done.  With *check* (a ``CommandCheck`` or any ``(task, cwd) -> CheckResult`` callable) the
+        task only counts as done if the check passes; otherwise :class:`CheckFailed` is raised and the task stays claimed."""
+        with self._lock:
+            self._own(id, agent)
+        if check is not None:
+            res = check(self.get(id), cwd)  # runs outside the lock: checks can be slow
+            if not res.ok:
+                with self._lock:
+                    n = self._row(id)["failures"] + 1
+                    self._set(id, failures=n, result=res.output[-2000:], lease_until=time.time() + self.lease_seconds)
+                raise CheckFailed(id, res.output, n)
         with self._lock:
             self._own(id, agent)
             self._set(id, status="done", result=result, lease_until=0)
@@ -163,6 +189,15 @@ class TaskBoard:
         with self._lock:
             self._own(id, agent)
             self._set(id, status="todo", assignee="", lease_until=0, result=note)
+            return self.get(id)
+
+    def reopen(self, id: int, note: str = "") -> BoardTask:
+        """Send a task back to ``todo`` with a note (a rejected review, a merge conflict).  Counts as a failed attempt."""
+        with self._lock:
+            row = self._row(id)
+            if row is None:
+                raise BoardError(f"no task #{id}")
+            self._set(id, status="todo", assignee="", lease_until=0, result=note, failures=row["failures"] + 1)
             return self.get(id)
 
     def block(self, agent: str, id: int, reason: str) -> BoardTask:
@@ -182,6 +217,30 @@ class TaskBoard:
             self._set(id, lease_until=time.time() + self.lease_seconds)
             return self.get(id)
 
+    def recover(self) -> int:
+        """After a crash: put every claimed task back to ``todo`` (keeping its notes) so a new run can pick it up.
+        Do not call this while workers are still running.  Returns how many tasks were reset."""
+        with self._lock:
+            rows = self._db.execute("SELECT id, result FROM tasks WHERE status='claimed'").fetchall()
+            for r in rows:
+                self._set(r["id"], status="todo", assignee="", lease_until=0)
+        return len(rows)
+
+    def report(self) -> str:
+        """A markdown summary of the board: counts, then each task with its outcome."""
+        tasks = self.list()
+        by: dict[str, int] = {}
+        for t in tasks:
+            by[t.status] = by.get(t.status, 0) + 1
+        lines = ["# Task report", "", ", ".join(f"{n} {k}" for k, n in sorted(by.items())) or "no tasks", ""]
+        for t in sorted(tasks, key=lambda t: t.id):
+            extra = f", {t.failures} failed attempt(s)" if t.failures else ""
+            who = f" ({t.assignee})" if t.assignee else ""
+            lines.append(f"- **#{t.id} {t.title}** [{t.status}]{who}{extra}")
+            if t.result:
+                lines.append("  " + t.result.strip().replace("\n", "\n  ")[:600])
+        return "\n".join(lines)
+
     def render(self) -> str:
         tasks = self.list()
         return "\n".join(t.line() for t in tasks) or "(board is empty)"
@@ -199,8 +258,10 @@ class TaskBoard:
 
     # -- tools ----------------------------------------------------------
 
-    def tools(self, agent: str, *, can_add: bool = True) -> list[Tool]:
-        """Board tools acting as *agent*.  Give each agent its own call, so claims carry its name."""
+    def tools(self, agent: str, *, can_add: bool = True, check: Any = None, cwd: Any = None) -> list[Tool]:
+        """Board tools acting as *agent*.  Give each agent its own call, so claims carry its name.
+
+        With *check*, ``board_complete`` runs it (in *cwd*) and refuses to finish the task until it passes."""
 
         def board_list(status: str = "") -> str:
             """Show the task board, best tasks first. Optionally filter by status: todo, claimed, done or blocked."""
@@ -223,7 +284,7 @@ class TaskBoard:
 
         def board_complete(id: int, result: str) -> str:
             """Mark your claimed task done and say what you did (files changed, branch, PR link)."""
-            return f"Completed {self.complete(agent, id, result).line()}"
+            return f"Completed {self.complete(agent, id, result, check=check, cwd=cwd).line()}"
 
         def board_release(id: int, note: str = "") -> str:
             """Give a claimed task back to the board, with a note for whoever takes it next."""
@@ -237,9 +298,9 @@ class TaskBoard:
             """Renew your claim on a long task so it is not handed to someone else."""
             return f"Renewed {self.heartbeat(agent, id).line()}"
 
-        def board_add(title: str, description: str = "", priority: int = 0, depends_on: list[int] | None = None) -> str:
-            """Add a task to the board. depends_on lists task ids that must be done first. Higher priority is picked first."""
-            return f"Added {self.add(title, description, priority=priority, depends_on=depends_on or []).line()}"
+        def board_add(title: str, description: str = "", priority: int = 0, depends_on: list[int] | None = None, check: str = "") -> str:
+            """Add a task to the board. depends_on lists task ids that must be done first. Higher priority is picked first. check is a command that must pass for the task to count as done (like 'pytest tests/test_x.py -q')."""
+            return f"Added {self.add(title, description, priority=priority, depends_on=depends_on or [], check=check).line()}"
 
         fns: list[Any] = [board_list, board_get, board_claim, board_complete, board_release, board_block, board_heartbeat]
         if can_add:
@@ -250,6 +311,7 @@ class TaskBoard:
 def _task(r: sqlite3.Row) -> BoardTask:
     d = dict(r)
     d["depends_on"] = tuple(json.loads(d["depends_on"]))
+    d["check"] = d.pop("check_cmd")
     return BoardTask(**d)
 
 
