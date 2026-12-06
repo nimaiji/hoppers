@@ -309,7 +309,9 @@ def connect_llm(
         ``http://localhost:30000/v1``), and to point a cloud company at a
         proxy.
     **kwargs:
-        Generation settings (``temperature``, ``max_tokens``, ``top_p``,
+        ``api="responses"`` (OpenAI only) uses the Responses API instead of
+        Chat Completions: needed for reasoning models that call tools.
+        Other keys are generation settings (``temperature``, ``max_tokens``, ``top_p``,
         ``stop``) and connection settings (``timeout``, ``max_retries``).
         Anything else is sent to the provider as-is.
 
@@ -333,6 +335,15 @@ def connect_llm(
             ]
             if base_url is not None:
                 kwargs["base_url"] = base_url
+            api = kwargs.pop("api", "chat")
+            if api == "responses":
+                if company != "openai":
+                    raise ValueError("connect_llm: api='responses' is only for company 'openai'.")
+                from hoppers.providers.openai_responses import OpenAIResponses
+
+                return OpenAIResponses(model, api_key=api_key, **kwargs)
+            if api != "chat":
+                raise ValueError(f"connect_llm: unknown api {api!r}; use 'chat' or 'responses'.")
             return cls(model, api_key=api_key, **kwargs)
 
         case "local":
