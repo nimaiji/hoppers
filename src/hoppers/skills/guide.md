@@ -94,6 +94,8 @@ For long builds: `CodeKit(check=CommandCheck("pytest -q"))` makes `board_complet
 
 `from hoppers import integrate as ig` connects services. Tools: `ig.SlackTools(allow_send=True, recipients=[...]).tools()` (also Telegram, Email, WhatsApp, Instagram, Discord, Twilio, Drive, Calendar, Notion); sending and writing are off by default. Channels: `ig.Router(app, [ig.TelegramChannel()], allow={"telegram": ["alice"]}).serve(port=8080)` gives each chat its own session. `hoppers add <connector>` saves credentials to `.env`.
 
+Snapshots: `await hop.snapshot(app, sessions=store, extras={"kv": kv})` then `.save("x.hsnap")`; `hop.restore(hop.Snapshot.load(path), app, sessions=store, extras=...)`. `hoppers serve --admin-token T` adds `GET/PUT /v1/snapshot`; CLI `hoppers snapshot|restore` (`--url`/`--token`, or `--session-db/--memory-db/--kv`).
+
 Long sessions: `App(memory_policy=hop.TokenBudget(8000, hop.LLMSummarizer(llm)))` bounds history; `hop.SQLiteSessionStore(path)` and `hoppers serve --session-db` keep sessions outside the process; `hop.SQLiteMemoryStore(path)` is durable long-term memory.
 
 ## Serving and deploying

@@ -17,12 +17,15 @@ from hoppers.core.zmq_queue import ZmqBroker, ZmqQueue
 from hoppers.tools import Tool, ToolRegistry, ToolResult, tool
 from hoppers.memory import Embedder, InMemoryStore, Memory, MemoryStore, SQLiteMemoryStore
 from hoppers.core.prompt import Compacting, FullHistory, LLMSummarizer, MemoryPolicy, TokenBudget
+from hoppers.snapshot import Snapshot, SnapshotError, restore, snapshot
 from hoppers.sessions import InMemorySessionStore, SessionConflict, SessionStore, SQLiteSessionStore
 from hoppers.core.app import App, Event, Result
 from hoppers.core.measure import TurnRecord
 from hoppers.cache import CachedChatModel
 from hoppers.refs import RefError, Refs
 from hoppers.flow import Flow, Skipped
+from hoppers.swarm import Outcome, Swarm, SwarmError, SwarmEvent
+from hoppers.swarm import research as research_swarm
 from hoppers.llm import CallContext, current_call
 from hoppers.guard import Budget, BudgetExceeded, CircuitBreaker, CircuitOpen
 from hoppers.observe import CostTracker, JsonFormatter, LoggingObserver, Observer, Price
@@ -60,6 +63,10 @@ __all__ = [
     "Compacting",
     "TokenBudget",
     "LLMSummarizer",
+    "Snapshot",
+    "SnapshotError",
+    "snapshot",
+    "restore",
     "SessionStore",
     "InMemorySessionStore",
     "SQLiteSessionStore",
@@ -74,6 +81,11 @@ __all__ = [
     "RefError",
     "Flow",
     "Skipped",
+    "Swarm",
+    "research_swarm",
+    "Outcome",
+    "SwarmEvent",
+    "SwarmError",
     "CallContext",
     "current_call",
     "Observer",

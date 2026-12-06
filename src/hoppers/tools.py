@@ -318,6 +318,10 @@ class ToolRegistry:
         Optional :class:`~hoppers.refs.Refs`.  ``{{scheme:name}}`` in a
         tool call's string arguments is expanded before the tool runs; a
         reference that cannot be expanded fails the call with a message.
+    change_role:
+        Offer the built-in ``change_role`` tool.  Default ``True``.  Turn it
+        off when sessions never change role, so a request carries no tool
+        at all (some reasoning models refuse function tools).
     """
 
     def __init__(
@@ -326,16 +330,19 @@ class ToolRegistry:
         *,
         timeout: float | None = None,
         refs: Refs | None = None,
+        change_role: bool = True,
     ) -> None:
         self._timeout = timeout
         self._refs = refs
+        self._change_role = change_role
         self._tools: dict[str, Tool] = {}
 
         # Always register the built-in. Callers may also pass a tool named
         # "change_role", but run() intercepts that name and executes the
         # built-in path on the session; the caller tool is never invoked.
-        _builtin = _make_change_role_tool()
-        self._tools[_builtin.name] = _builtin
+        if change_role:
+            _builtin = _make_change_role_tool()
+            self._tools[_builtin.name] = _builtin
 
         for t in tools:
             t = t if isinstance(t, Tool) else Tool(t)
@@ -391,7 +398,7 @@ class ToolRegistry:
         name, args, call_id = tool_call.name, tool_call.args, tool_call.id
 
         # -- built-in change_role handled directly (session not visible to model) --
-        if name == _CHANGE_ROLE_NAME:
+        if name == _CHANGE_ROLE_NAME and self._change_role:
             return await self._run_change_role(args, call_id, session)
 
         # -- caller tool --

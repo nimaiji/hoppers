@@ -175,6 +175,9 @@ class App:
         ``tool_concurrency`` when they are left out.  ``"interactive"``
         (default) is tuned for the latency of each turn, ``"bulk"`` for
         throughput.  See :data:`PROFILES`.  Values passed explicitly win.
+    change_role:
+        Offer the built-in ``change_role`` tool to agents.  Default ``True``.  Set ``False`` when
+        sessions never change role, so a call with no tools sends no tool at all.
     ready:
         Dependency hook for out-of-order scheduling.  Called with a session
         when an agent takes it at the start of a turn.  If it returns
@@ -207,6 +210,7 @@ class App:
         observers: Sequence[Any] = (),
         budget: Budget | None = None,
         circuit_breaker: CircuitBreaker | None = None,
+        change_role: bool = True,
     ) -> None:
         if profile not in PROFILES:
             known = ", ".join(f"'{n}'" for n in PROFILES)
@@ -251,7 +255,7 @@ class App:
         self._breakers: dict[int, CircuitBreaker] = {}
         # Sessions taken at turn start whose ready() check said no yet.
         self._parked: dict[str, Session] = {}
-        self._registry = ToolRegistry(tools, timeout=tool_timeout, refs=refs)
+        self._registry = ToolRegistry(tools, timeout=tool_timeout, refs=refs, change_role=change_role)
 
         # One agent queue + one tool queue per role, all sharing a backend.
         # This lets each role's tool calls run in parallel with other roles'
@@ -1114,7 +1118,7 @@ class App:
         )
 
         # Emit events in the original call order (deterministic output).
-        for result, name, call_id, latency in outcomes:
+        for (result, name, call_id, latency), tc in zip(outcomes, tool_calls):
             if (
                 name == _CHANGE_ROLE_NAME
                 and not result.failed
@@ -1137,7 +1141,7 @@ class App:
             if self.observers:
                 notify(self.observers, "on_tool_call", ToolCallInfo(
                     state.turn_id, session.id, initial_role, name,
-                    time.time() - latency, latency, per_wait, result.failed))
+                    time.time() - latency, latency, per_wait, result.failed, tc.args))
             await self._emit(
                 state,
                 Event(kind="tool_result", session_id=session.id, data=result),

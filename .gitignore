@@ -65,3 +65,11 @@ examples/
 datasets/
 demos/
 src/hoppers/.w
+
+# Showcase game, not part of the library
+island-town/
+
+# Local run artifacts
+hle-run.json
+hle-workspace/
+research-workspace/

@@ -1,4 +1,4 @@
-"""The ``hoppers`` command: ``deploy``, ``serve``, ``install skills``, ``integrate`` and ``add``."""
+"""The ``hoppers`` command: ``deploy``, ``serve``, ``snapshot``, ``restore``, ``swarm run``, ``install skills``, ``integrate`` and ``add``."""
 
 from __future__ import annotations
 
@@ -15,6 +15,18 @@ def main(argv: list[str] | None = None) -> int:
         from hoppers.serve import main as serve_main
 
         return serve_main(argv[1:])
+    if argv[:2] == ["swarm", "run"]:
+        from hoppers.swarm_cli import main as swarm_main
+
+        return swarm_main(argv[2:])
+    if argv[:1] == ["snapshot"]:
+        from hoppers.snapshot_cli import snapshot_main
+
+        return snapshot_main(argv[1:])
+    if argv[:1] == ["restore"]:
+        from hoppers.snapshot_cli import restore_main
+
+        return restore_main(argv[1:])
     if argv[:1] in (["integrate"], ["add"]):
         from hoppers.integrate.cli import main as integrate_main
 
@@ -23,7 +35,7 @@ def main(argv: list[str] | None = None) -> int:
         from hoppers.installer import main as install_main
 
         return install_main(argv[2:])
-    print("usage: hoppers integrate | hoppers add <connector> | hoppers install skills | hoppers serve module:attr | hoppers deploy {up,plan,render,status,destroy} {docker,compose,kubernetes} module:attr", file=sys.stderr)
+    print("usage: hoppers integrate | hoppers add <connector> | hoppers install skills | hoppers serve module:attr | hoppers swarm run \"goal\" | hoppers snapshot|restore | hoppers deploy {up,plan,render,status,destroy} {docker,compose,kubernetes} module:attr", file=sys.stderr)
     return 2
 
 

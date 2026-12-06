@@ -208,6 +208,24 @@ hoppers serve myproject.agents:app --port 8000 --json-logs
 | `GET /healthz`, `GET /readyz` | Liveness, and readiness (503 while shutting down). |
 | `GET /metrics` | Prometheus text format: turns, in-flight turns, latency, tokens, queue wait, tool failures, sessions. |
 
+#### Management API
+
+With `--admin-token TOKEN` (or `HOPPERS_ADMIN_TOKEN`) the service also serves a management API under
+`/v1/admin`, built with FastAPI (the `serve` extra installs it). Every route needs
+`Authorization: Bearer TOKEN`; without a token none of them exist.
+
+| Endpoint | What it does |
+| --- | --- |
+| `GET /v1/admin/info`, `/config`, `/stats` | Version, roles and counts; limits and store types (no secrets); the `/metrics` counters as JSON. |
+| `GET /v1/admin/agents`, `/tools`, `/queues` | Roles with instructions and model, tools with JSON schemas, queue depths and waiting sessions. |
+| `POST /v1/admin/drain`, `/resume` | Fail `/readyz` and refuse new turns so a load balancer drains the replica, and undo it. |
+| `GET /v1/admin/sessions`, `GET`/`DELETE /v1/admin/sessions/{id}` | List, read (with history) and delete sessions. |
+| `GET`/`POST /v1/admin/memory/{id}` | Search (`?query=&k=`) and add to long-term memory. |
+| `POST /v1/admin/swarms`, `GET /v1/admin/swarms[/{id}]`, `GET .../events`, `POST .../cancel` | Start a swarm on the service's roles (`{"goal": "...", "budget": {"max_tokens": 200000}}`), watch it (status, tasks, outcome, SSE progress) and cancel it. |
+| `GET /v1/admin/openapi.json` | The OpenAPI schema of the service. |
+
+Snapshot and restore are at `/v1/snapshot` with the same token (below).
+
 On shutdown the service stops accepting turns, lets running ones finish (30 seconds by default,
 `--grace`), then closes the App. By default sessions live in the memory of one process, so with
 several replicas route each session id to the same replica. Add `--session-db sessions.db`
@@ -238,6 +256,81 @@ happens once and drops far below the budget, so the prompt prefix stays cacheabl
 To keep sessions outside the process, use a `SessionStore` (`hop.SQLiteSessionStore(path, ttl=...)`,
 or your own): `await store.load(id)` before a turn and `await store.save(session)` after.
 A save fails with `hop.SessionConflict` if another process saved the session in between.
+
+### Snapshots
+
+A snapshot saves a service's state to one file and loads it back, like a database dump: the sessions
+(history, short memory), long-term memory, and any extra stores you name, such as a `KeyValueStore`.
+
+```python
+snap = await hop.snapshot(app, sessions=store, extras={"kv": kv})   # store, or a dict of sessions
+snap.save("backup.hsnap")                                          # gzip JSON with a checksum
+
+await hop.restore(hop.Snapshot.load("backup.hsnap"), app, sessions=store, extras={"kv": kv})
+```
+
+`restore` replaces what is there by default (`replace=False` merges, snapshot wins on a clash) and checks
+everything first: a damaged file, a newer format, or a session whose role the App does not have
+fails before anything changes. Restored sessions in a `SQLiteSessionStore` start at version 1, so a
+process holding an older copy gets `SessionConflict`. Stores need `export_all()` and
+`import_all(data, replace=)`; the built-in session, memory and key-value stores have them.
+
+With `hoppers serve --admin-token TOKEN` (or `HOPPERS_ADMIN_TOKEN`), the service gets
+`GET /v1/snapshot` (download) and `PUT /v1/snapshot?mode=replace|merge` (load), both with
+`Authorization: Bearer TOKEN`. Without a token these routes do not exist. While one runs, new turns get
+503 and running turns finish first (`?wait=SECONDS`, default 30; 503 if they do not), so the file is
+consistent. From Python, `service.snapshot()` and `service.restore(snap)` do the same. Extra stores
+go in `create_service(app, extras={"kv": kv})`.
+
+```bash
+hoppers snapshot --url http://localhost:8000 --token $T -o backup.hsnap
+hoppers restore backup.hsnap --url http://localhost:8000 --token $T
+
+# straight from the data files (stop the service before restoring)
+hoppers snapshot --session-db sessions.db --memory-db memory.db --kv kv.json -o backup.hsnap
+hoppers restore backup.hsnap --session-db sessions.db --memory-db memory.db --kv kv.json
+```
+
+Not included: the idempotency cache, metrics, and queue contents. Long-term memory vectors are kept
+as they are, so restore into an App that uses the same embedder.
+
+### Goal-driven swarms
+
+When many agents work toward one goal (a literature review, a hypothesis, "is this theory peer-reviewed?"), `hop.Swarm` adds a supervisor above the queues. It plans the tasks, runs them in parallel, watches cost, deadline and failures, drops duplicate work, checks that the work stays on the goal, and decides when the goal is met.
+
+```python
+swarm = hop.Swarm(
+    "Is theory X peer-reviewed? Cite sources.",
+    workers={"researcher": hop.Agent("Find evidence. Cite as [@id].", llm=llm)},
+    supervisor=hop.Agent("You supervise a research swarm.", llm=strong_llm),  # optional
+    budget=hop.Budget(max_cost=5, prices=PRICES),
+    done_when="every claim has a citation",
+    max_agents=16,
+)
+outcome = await swarm.run()      # outcome.status, .answer, .citations, .tasks, .spend, .notes
+```
+
+For research there is a ready-made preset and a command. `hop.research_swarm(goal, llm, supervisor_llm=...)` gives you researchers that search and read the web and checkers that verify each quote against its source, with citations as `[@url]`. From the shell:
+
+```bash
+export ANTHROPIC_API_KEY=...
+hoppers swarm run "Is theory X peer-reviewed?" --provider anthropic --model MODEL \
+  --supervisor-model BIGGER_MODEL --max-cost 2 --price-in 3 --price-out 15 --max-agents 8
+```
+
+A swarm must have a limit: `--max-tokens`, or `--max-cost` with your prices. Progress goes to stderr and the answer to stdout (`--json` prints the whole outcome).
+
+The supervisor also watches for wasted effort and measures progress. It compares what running tasks actually do (searches and fetches) and cancels a task that mostly repeats an earlier one, pointing its dependents at the earlier task; finished tasks that cite mostly the same sources are reported in `outcome.overlap`. The plan includes a few criteria that together mean the goal is answered, and every review scores each one as covered, partial or missing. `outcome.progress` holds the score and its history against cost. When every criterion is covered the swarm finishes early and skips the remaining tasks; when `patience` reviews in a row bring no gain, the supervisor pivots: it says why the approach is failing, drops the rest of the plan and sets a different one (another angle, kind of source or wording) that must not repeat what was tried. After `max_pivots` pivots, or when most of the budget is spent, it stops as `partial`. Pivots are in `outcome.progress["pivots"]`. What a good pivot looks like depends on the goal, so pass `pivot_hints` ("switch from blogs to papers", "recheck the disputed value with code") and the supervisor sees them in every review and pivot.
+
+Every supervisor decision is recorded in `swarm.decisions`: the state it saw (tasks, results, coverage, spend), the prompt and reply, and what was applied (tasks added or cancelled, finish, pivot). `swarm.trajectory(reward=...)` returns the whole run as one JSON-safe record with a reward you assign, ready to append to a JSONL file for evaluating or training a supervisor later. Turn it off with `record_decisions=False`.
+
+```python
+out = await swarm.run()
+with open("decisions.jsonl", "a") as f:
+    f.write(json.dumps(swarm.trajectory(reward=1.0 if is_correct(out.answer) else 0.0)) + "\n")
+```
+
+Read progress with `async for ev in swarm.events()` while `run()` is a task, or `swarm.status()` at any time. `swarm.state()` is JSON; pass it as `state=` to resume. An unfinished swarm returns `partial` or `stopped` with notes rather than raising. The supervisor has no tools and can only add, cancel, redirect, finish or stop tasks, inside your budget and `max_agents`.
 
 ### Connectors
 

@@ -57,6 +57,7 @@ class ToolCallInfo:
     latency: float
     queue_wait: float
     failed: bool
+    args: dict | None = None  # the arguments the model passed
 
 
 @dataclass(frozen=True)
