@@ -69,6 +69,19 @@ class KeyValueStore:
             self._save()
         return found
 
+    def export_all(self) -> dict[str, str]:
+        """A copy of every key and value, for snapshots."""
+        return dict(self.data)
+
+    def import_all(self, data: dict[str, str], *, replace: bool = True) -> None:
+        """Load keys from a snapshot. With *replace*, drop the existing keys first."""
+        merged = {} if replace else dict(self.data)
+        merged.update({str(k): str(v) for k, v in data.items()})
+        if len(merged) > self.max_items:
+            raise ValueError(f"snapshot has {len(merged)} items, limit is {self.max_items}")
+        self.data = merged
+        self._save()
+
     def resolve(self, name: str, *, skip: tuple[str, ...] = ("",), sep: str = "\n") -> str:
         """Text for a ``{{kv:name}}`` reference (see :class:`hoppers.Refs`).
 

@@ -45,6 +45,10 @@ class SessionStore(Protocol):
         """Remove a session. Missing ids are ignored."""
         ...
 
+    # Optional, used by hoppers.snapshot: ``async def export_all(self) -> list[dict]``
+    # (every stored session as ``Session.to_dict()``) and
+    # ``async def import_all(self, rows: list[dict], *, replace: bool) -> None``.
+
 
 def _dump(session: Session) -> str:
     d = session.to_dict()
@@ -82,6 +86,17 @@ class InMemorySessionStore:
 
     async def delete(self, session_id: str) -> None:
         self._rows.pop(session_id, None)
+
+    async def export_all(self) -> list[dict]:
+        """Every live session as ``Session.to_dict()``, for snapshots."""
+        return [json.loads(r[0]) for r in self._rows.values()]
+
+    async def import_all(self, rows: list[dict], *, replace: bool = True) -> None:
+        """Write sessions from a snapshot. With *replace*, drop all others first."""
+        if replace:
+            self._rows.clear()
+        for d in rows:
+            self._rows[d["id"]] = (json.dumps(d), 1, time.time())
 
     def __len__(self) -> int:
         return len(self._rows)
@@ -146,6 +161,41 @@ class SQLiteSessionStore:
 
     async def delete(self, session_id: str) -> None:
         await asyncio.to_thread(self._run, "DELETE FROM sessions WHERE id=?", (session_id,))
+
+    async def export_all(self) -> list[dict]:
+        """Every live session as ``Session.to_dict()``, for snapshots."""
+        rows, _ = await asyncio.to_thread(self._run, "SELECT data, updated FROM sessions ORDER BY id")
+        now = time.time()
+        return [json.loads(d) for d, u in rows if self.ttl is None or now - u <= self.ttl]
+
+    async def import_all(self, rows: list[dict], *, replace: bool = True) -> None:
+        """Write sessions from a snapshot in one transaction.
+
+        With *replace*, every other session is removed first.  Restored
+        sessions start at version 1, so a process holding an older copy gets
+        :class:`SessionConflict` on its next save.
+        """
+        now = time.time()
+
+        def work() -> None:
+            with self._lock:
+                self._db.execute("BEGIN IMMEDIATE")
+                try:
+                    if replace:
+                        self._db.execute("DELETE FROM sessions")
+                    for d in rows:
+                        self._db.execute(
+                            "INSERT INTO sessions(id, data, version, updated) VALUES (?, ?, 1, ?) "
+                            "ON CONFLICT(id) DO UPDATE SET data=excluded.data, "
+                            "version=sessions.version+1, updated=excluded.updated",
+                            (d["id"], json.dumps(d), now),
+                        )
+                    self._db.execute("COMMIT")
+                except BaseException:
+                    self._db.execute("ROLLBACK")
+                    raise
+
+        await asyncio.to_thread(work)
 
     async def purge(self) -> int:
         """Delete expired sessions. Returns how many were removed."""

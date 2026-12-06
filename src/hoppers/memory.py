@@ -116,6 +116,23 @@ class InMemoryStore:
     def __len__(self) -> int:
         return sum(len(v) for v in self._entries.values())
 
+    async def export_all(self) -> list[dict]:
+        """Every stored text as ``{"session_id", "text", "vector"}``, oldest first per session."""
+        return [
+            {"session_id": sid, "text": e.text, "vector": e.vector}
+            for sid, entries in self._entries.items()
+            for e in entries
+        ]
+
+    async def import_all(self, rows: list[dict], *, replace: bool = True) -> None:
+        """Load texts from a snapshot. With *replace*, drop everything first."""
+        if replace:
+            self._entries.clear()
+        for r in rows:
+            self._entries[r["session_id"]].append(
+                _Entry(text=r["text"], vector=r.get("vector"), words=_words(r["text"]))
+            )
+
 
 class SQLiteMemoryStore:
     """A durable :class:`MemoryStore` in a SQLite file (standard library).
@@ -189,6 +206,44 @@ class SQLiteMemoryStore:
                 scored.append((len(qw & w) / (len(w) or 1), i))
         scored.sort(key=lambda s: (s[0], s[1]), reverse=True)
         return [rows[i][0] for _score, i in scored[:k]]
+
+    async def export_all(self) -> list[dict]:
+        """Every stored text as ``{"session_id", "text", "vector"}``, oldest first per session."""
+        import asyncio
+        import json
+
+        rows = await asyncio.to_thread(
+            self._run, "SELECT session_id, text, vector FROM memories ORDER BY id"
+        )
+        return [
+            {"session_id": sid, "text": t, "vector": json.loads(v) if v else None}
+            for sid, t, v in rows
+        ]
+
+    async def import_all(self, rows: list[dict], *, replace: bool = True) -> None:
+        """Load texts from a snapshot in one transaction. With *replace*, delete everything first."""
+        import asyncio
+        import json
+
+        def work() -> None:
+            with self._lock:
+                self._db.execute("BEGIN IMMEDIATE")
+                try:
+                    if replace:
+                        self._db.execute("DELETE FROM memories")
+                    self._db.executemany(
+                        "INSERT INTO memories(session_id, text, vector) VALUES (?, ?, ?)",
+                        [
+                            (r["session_id"], r["text"], json.dumps(r["vector"]) if r.get("vector") else None)
+                            for r in rows
+                        ],
+                    )
+                    self._db.execute("COMMIT")
+                except BaseException:
+                    self._db.execute("ROLLBACK")
+                    raise
+
+        await asyncio.to_thread(work)
 
     def close(self) -> None:
         self._db.close()
