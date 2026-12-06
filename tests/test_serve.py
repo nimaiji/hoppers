@@ -1,6 +1,6 @@
 import pytest
 
-pytest.importorskip("starlette")
+pytest.importorskip("fastapi")
 from starlette.testclient import TestClient
 
 import hoppers as hop

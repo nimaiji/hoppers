@@ -12,6 +12,11 @@ Endpoints
     header returns the stored answer for a repeated request.
 ``GET /healthz``  liveness. ``GET /readyz``  readiness (503 while draining).
 ``GET /metrics``  Prometheus text format.
+``GET /v1/snapshot``, ``PUT /v1/snapshot``  download or load the service state
+    as one file (only with ``--admin-token``; see :mod:`hoppers.snapshot`).
+``/v1/admin/...``  management API: info, config, stats, agents, tools, queues,
+    drain/resume, sessions, memory and swarm runs (only with ``--admin-token``;
+    see :mod:`hoppers.admin`).
 
 Sessions live in this process unless ``create_service(store=...)`` or
 ``--session-db PATH`` gives them a store (see :mod:`hoppers.sessions`).
@@ -24,6 +29,7 @@ import argparse
 import asyncio
 import importlib
 import json
+import os
 import time
 from collections import OrderedDict
 from typing import Any
@@ -31,6 +37,7 @@ from typing import Any
 from hoppers.core.app import App
 from hoppers.sessions import SessionConflict, SessionStore
 from hoppers.core.session import Session
+from hoppers.snapshot import Snapshot, SnapshotError, restore, snapshot
 
 
 class Metrics:
@@ -117,18 +124,28 @@ def create_service(
     max_sessions: int = 10_000,
     idempotency_cache: int = 1_000,
     store: SessionStore | None = None,
+    extras: dict[str, Any] | None = None,
+    admin_token: str | None = None,
 ):
-    """Build the Starlette application for ``app``.
+    """Build the FastAPI application for ``app``.
 
     With a *store*, each turn loads its session from the store and saves it
     when the turn ends, so nothing is kept in this process between turns:
     restarts lose nothing and any replica can serve any session.  If two
     replicas run turns for one session at the same time, the second to
     finish gets 409.
+
+    With an *admin_token*, ``GET /v1/snapshot`` downloads the service state
+    (sessions, long-term memory and any *extras*, a ``{name: store}`` dict)
+    as one file, and ``PUT /v1/snapshot`` loads one back; both need
+    ``Authorization: Bearer <token>``.  Without a token those routes do not
+    exist.  While one runs, new turns get 503 and running turns finish
+    first.  The returned app also has ``snapshot()`` and ``restore()``
+    coroutines for use from Python.
     """
     from contextlib import asynccontextmanager
 
-    from starlette.applications import Starlette
+    from fastapi import FastAPI
     from starlette.requests import Request
     from starlette.responses import JSONResponse, PlainTextResponse, StreamingResponse
     from starlette.routing import Route
@@ -138,7 +155,7 @@ def create_service(
     sessions: OrderedDict[str, Session] = OrderedDict()
     busy: set[str] = set()
     stored: OrderedDict[str, dict[str, Any]] = OrderedDict()
-    state = {"draining": False}
+    state = {"draining": False, "paused": False}
 
     async def get_session(sid: str, body: dict[str, Any]) -> Session:
         if store is not None:
@@ -167,6 +184,8 @@ def create_service(
     async def turn(request: Request):
         if state["draining"]:
             return JSONResponse({"error": "shutting down"}, status_code=503, headers={"Retry-After": "5"})
+        if state["paused"]:
+            return JSONResponse({"error": "snapshot in progress"}, status_code=503, headers={"Retry-After": "2"})
         sid = request.path_params["sid"]
         try:
             body = await request.json()
@@ -180,14 +199,19 @@ def create_service(
             return JSONResponse(stored[(sid, key)])  # type: ignore[index]
         if sid in busy:
             return JSONResponse({"error": "session already has a turn running"}, status_code=409)
+        busy.add(sid)  # claimed before any await, so a snapshot waits for this turn
         try:
             session = await get_session(sid, body)
         except ValueError as e:  # unknown role
+            busy.discard(sid)
             return JSONResponse({"error": str(e)}, status_code=400)
         except OverflowError:
+            busy.discard(sid)
             return JSONResponse({"error": "too many active sessions"}, status_code=503)
+        except BaseException:
+            busy.discard(sid)
+            raise
 
-        busy.add(sid)
         metrics.in_flight += 1
         started = time.perf_counter()
 
@@ -248,27 +272,125 @@ def create_service(
             media_type="text/plain; version=0.0.4",
         )
 
+    class Unavailable(Exception):
+        pass
+
     @asynccontextmanager
-    async def lifespan(_: Starlette):
+    async def quiesced(wait: float):
+        """Refuse new turns and wait (up to *wait* seconds) for running ones."""
+        if state["paused"] or state["draining"]:
+            raise Unavailable("another snapshot or restore is running, or the service is shutting down")
+        state["paused"] = True
+        try:
+            deadline = time.monotonic() + wait
+            while busy:
+                if time.monotonic() > deadline:
+                    raise Unavailable(f"{len(busy)} turns still running after {wait:g}s")
+                await asyncio.sleep(0.05)
+            yield
+        finally:
+            state["paused"] = False
+
+    sess_target: Any = store if store is not None else sessions
+
+    async def take_snapshot(wait: float = 30.0) -> Snapshot:
+        """Pause turns, capture sessions, memory and extras, resume."""
+        async with quiesced(wait):
+            return await snapshot(app, sessions=sess_target, extras=extras)
+
+    async def load_snapshot(
+        snap: Snapshot, *, replace: bool = True, wait: float = 30.0, partial: bool = False
+    ) -> dict[str, int]:
+        """Pause turns and load *snap*; see :func:`hoppers.restore`."""
+        async with quiesced(wait):
+            done = await restore(snap, app, sessions=sess_target, extras=extras, replace=replace, partial=partial)
+            stored.clear()
+            return done
+
+    def authorized(request: Request) -> bool:
+        import hmac
+
+        got = request.headers.get("authorization", "")
+        return admin_token is not None and hmac.compare_digest(got, f"Bearer {admin_token}")
+
+    def _wait(request: Request) -> float:
+        try:
+            return max(0.0, float(request.query_params.get("wait", 30)))
+        except ValueError:
+            return 30.0
+
+    async def snapshot_get(request: Request):
+        from starlette.responses import Response
+
+        if not authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        try:
+            snap = await take_snapshot(_wait(request))
+        except Unavailable as e:
+            return JSONResponse({"error": str(e)}, status_code=503, headers={"Retry-After": "5"})
+        except SnapshotError as e:
+            return JSONResponse({"error": str(e)}, status_code=500)
+        name = time.strftime("hoppers-%Y%m%d-%H%M%S.hsnap", time.gmtime(snap.created))
+        return Response(
+            snap.dumps(),
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": f'attachment; filename="{name}"', "X-Hoppers-Counts": json.dumps(snap.counts())},
+        )
+
+    async def snapshot_put(request: Request):
+        if not authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        mode = request.query_params.get("mode", "replace")
+        if mode not in ("replace", "merge"):
+            return JSONResponse({"error": "mode must be replace or merge"}, status_code=400)
+        try:
+            snap = Snapshot.loads(await request.body())
+            done = await load_snapshot(
+                snap, replace=mode == "replace", wait=_wait(request),
+                partial=request.query_params.get("partial") == "1",
+            )
+        except Unavailable as e:
+            return JSONResponse({"error": str(e)}, status_code=503, headers={"Retry-After": "5"})
+        except SnapshotError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"restored": done})
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
         await app.__aenter__()
         try:
             yield
         finally:
+            if swarm_runs is not None:
+                await swarm_runs.close()
             state["draining"] = True  # readiness fails, new turns get 503
             deadline = time.monotonic() + grace
             while metrics.in_flight and time.monotonic() < deadline:
                 await asyncio.sleep(0.1)
             await app.aclose()
 
-    return Starlette(
-        routes=[
-            Route("/v1/sessions/{sid}/turns", turn, methods=["POST"]),
-            Route("/healthz", healthz),
-            Route("/readyz", readyz),
-            Route("/metrics", metrics_view),
-        ],
-        lifespan=lifespan,
-    )
+    routes = [
+        Route("/v1/sessions/{sid}/turns", turn, methods=["POST"]),
+        Route("/healthz", healthz),
+        Route("/readyz", readyz),
+        Route("/metrics", metrics_view),
+    ]
+    if admin_token:
+        routes.append(Route("/v1/snapshot", snapshot_get, methods=["GET"]))
+        routes.append(Route("/v1/snapshot", snapshot_put, methods=["PUT"]))
+    swarm_runs = None
+    service = FastAPI(routes=routes, lifespan=lifespan, title="Hoppers", docs_url=None, redoc_url=None, openapi_url=None)
+    if admin_token:
+        from hoppers.admin import ServiceContext, install
+
+        swarm_runs = install(service, ServiceContext(
+            app=app, metrics=metrics, sessions=sessions, busy=busy, state=state, store=store, extras=extras,
+            default_role=default_role,
+            limits={"max_sessions": max_sessions, "idempotency_cache": idempotency_cache, "grace": grace},
+        ), admin_token)
+    service.snapshot = take_snapshot  # type: ignore[attr-defined]
+    service.restore = load_snapshot  # type: ignore[attr-defined]
+    return service
 
 
 def load_app(spec: str) -> App:
@@ -297,6 +419,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--session-db", default=None, metavar="PATH",
                    help="keep sessions in this SQLite file so they survive restarts")
     p.add_argument("--session-ttl", type=float, default=None, help="seconds to keep an idle stored session")
+    p.add_argument("--admin-token", default=os.environ.get("HOPPERS_ADMIN_TOKEN"), metavar="TOKEN",
+                   help="enable GET/PUT /v1/snapshot with this bearer token (or set HOPPERS_ADMIN_TOKEN)")
     p.add_argument("--grace", type=float, default=30.0, help="seconds to let running turns finish on shutdown")
     a = p.parse_args(argv)
     try:
@@ -322,7 +446,7 @@ def main(argv: list[str] | None = None) -> int:
         from hoppers.sessions import SQLiteSessionStore
 
         store = SQLiteSessionStore(a.session_db, ttl=a.session_ttl)
-    service = create_service(loaded, role=a.role, instruction=a.instruction, grace=a.grace, store=store)
+    service = create_service(loaded, role=a.role, instruction=a.instruction, grace=a.grace, store=store, admin_token=a.admin_token)
     uvicorn.run(service, host=a.host, port=a.port, timeout_graceful_shutdown=int(a.grace) + 5)
     return 0
 
